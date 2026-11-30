@@ -1121,6 +1121,7 @@ class MainWindow(QMainWindow):
         info.setSpacing(12)
         self.rec_status = QLabel("Not recording.")
         self.rec_status.setWordWrap(False)
+        self.rec_status.setMaximumWidth(560)
         info.addWidget(self.rec_status)
         self.quick_status = QLabel()
         self.quick_status.setTextFormat(Qt.TextFormat.RichText)
@@ -1212,6 +1213,8 @@ class MainWindow(QMainWindow):
         self.pupil_state.setTextFormat(Qt.TextFormat.RichText)
         self.pupil_state.setWordWrap(False)
         self.pupil_state.setFixedHeight(self.pupil_state.fontMetrics().lineSpacing() + 4)
+        # one line that never widens the column (a long text is cut at the edge instead)
+        self.pupil_state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.pupil_state.setToolTip("Eye movement from the pupil centre's speed over the last 0.2 s (moving above "
                                     "20 px/s); pupil from its diameter trend over the last 1 s (dilating or "
                                     "constricting beyond 8 % per second). Saved per frame in frames.csv.")
@@ -1256,6 +1259,7 @@ class MainWindow(QMainWindow):
         self.sig_label = hint("")
         self.sig_label.setWordWrap(False)
         self.sig_label.setFixedHeight(self.sig_label.fontMetrics().lineSpacing() + 4)      # no jumping
+        self.sig_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         v.addWidget(self.sig_label)
         self.signals_box = box
         self.bottom_row.addWidget(box, 0)
