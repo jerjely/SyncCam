@@ -1100,7 +1100,7 @@ class MainWindow(QMainWindow):
         bar.addWidget(QLabel("Name"))
         self.name_edit = QLineEdit("session")
         self.name_edit.setPlaceholderText("animal / session name")
-        self.name_edit.setMinimumWidth(90)
+        self.name_edit.setMinimumWidth(80)
         bar.addWidget(self.name_edit, 1)
         self.rec_btn = QPushButton("Record")
         self.rec_btn.setObjectName("record")
@@ -1281,7 +1281,7 @@ class MainWindow(QMainWindow):
         self.side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.side_scroll.setStyleSheet("#sideScroll, #sidePanel { background: transparent; }")
         self.side_scroll.viewport().setAutoFillBackground(False)
-        self.side_scroll.setMinimumWidth(340)
+        self.side_scroll.setMinimumWidth(300)
         outer.addWidget(self.side_scroll, 1)              # half the window: camera | treadmill + signals
 
         self.statusBar().addWidget(hint("Frame times, Arduino samples and TTL edges are all saved on the "
@@ -1683,9 +1683,13 @@ class MainWindow(QMainWindow):
     SIDE_BY_SIDE_PLOT_MAX = 150    # plot height cap side by side: the rest goes to the preview
 
     def _arrange_right(self) -> None:
-        """Pupil and signal panels sit stacked in the right-hand column (it scrolls when short)."""
+        """Pupil and signal panels sit stacked in the right-hand column (it scrolls when short). The
+        camera column is kept at least as wide as its content (plus a scroll bar): never cut off."""
         if not hasattr(self, "bottom_row"):
             return
+        need = self._right_panel.minimumSizeHint().width() + self.right_scroll.verticalScrollBar().sizeHint().width()
+        if self.right_scroll.minimumWidth() != need:
+            self.right_scroll.setMinimumWidth(need)
         if self.bottom_row.direction() != QBoxLayout.Direction.TopToBottom:
             self.bottom_row.setDirection(QBoxLayout.Direction.TopToBottom)
 
@@ -1938,7 +1942,9 @@ class MainWindow(QMainWindow):
 
     def _ir_toggled(self, *_a) -> None:
         ir = self.ir_pin.currentData() if hasattr(self, "ir_pin") else 8
-        self.ir_btn.setText(f"IR LED (D{ir}): " + ("ON" if self.ir_btn.isChecked() else "OFF"))
+        self.ir_btn.setText("IR LED: " + ("ON" if self.ir_btn.isChecked() else "OFF"))
+        self.ir_btn.setToolTip(f"IR LED on pin D{ir}, switched by the Arduino. It stays as you set it until you "
+                               "switch it or disconnect.")
         if self.stream is not None:
             try:
                 self.stream.set_ir(self._ir_mode())

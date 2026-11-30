@@ -375,6 +375,7 @@ class SimDigitalIn:
         self.sim, self.lines = sim, list(lines)
 
     def read(self) -> List[bool]:
+        time.sleep(0.0005)              # a real USB read takes about this long (and frees the CPU)
         t = time.perf_counter()
         return [self.sim.line_state(ln, t) for ln in self.lines]
 

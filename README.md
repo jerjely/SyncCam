@@ -14,11 +14,11 @@ sample, so video, sound and the Neuropixels recording line up through the shared
 
 Windows 10/11 and macOS (Apple silicon and Intel).
 
-![SyncCam with pupil tracking, the TTL, microphone and IR LED](docs/screenshots/2_live.png)
+![SyncCam: camera with pupil tracking on the left, treadmill and Arduino signals on the right](docs/screenshots/2_live.png)
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/3_recording.png" alt="Recording"><br><sub><b>Recording</b>: video, TTL, sound and IR LED on one clock</sub></td>
+<td width="50%"><img src="docs/screenshots/3_recording.png" alt="Recording"><br><sub><b>Recording</b>: video, pupil, TTL, sound and treadmill on one clock</sub></td>
 <td width="50%"><img src="docs/screenshots/4_saved.png" alt="Saved recording"><br><sub><b>Saved</b>: frames, TTL pulses and the measured camera delay</sub></td>
 </tr>
 <tr>
@@ -28,6 +28,10 @@ Windows 10/11 and macOS (Apple silicon and Intel).
 <tr>
 <td><img src="docs/screenshots/6_calibration.png" alt="Calibration"><br><sub><b>Calibration</b>: record a clip of a ruler, scrub, click a known distance</sub></td>
 <td><img src="docs/screenshots/8_probe_planner.png" alt="Probe planner"><br><sub><b>Probe planner</b>: two angled Neuropixels probes, coronal / sagittal / top views</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/10_treadmill.png" alt="Treadmill"><br><sub><b>Treadmill</b>: belt position, laps, rewards (also at the tape) and every NI channel</sub></td>
+<td><img src="docs/screenshots/9_settings.png" alt="Settings"><br><sub><b>Settings</b>: camera, Arduino and recording folder in one tab</sub></td>
 </tr>
 </table>
 

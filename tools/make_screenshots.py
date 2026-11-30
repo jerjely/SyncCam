@@ -28,6 +28,7 @@ import numpy as np  # noqa: E402
 import synccam.camera as camera  # noqa: E402
 from synccam.camera import TEST_PATTERN, TestPatternSource  # noqa: E402
 from synccam.gui import CalibrationDialog, MainWindow, apply_style  # noqa: E402
+from synccam.treadmill import SimBackend  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
 FOLDER = "D:/Data/SyncCam"          # shown in the Recording box instead of a temp folder
@@ -105,7 +106,7 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     win = MainWindow(QSettings(str(tmp / "s.ini"), QSettings.Format.IniFormat))
     win.probe_atlas_folder = str(tmp / "atlas")
-    win.resize(1400, 940)
+    win.resize(1500, 900)
     win.show()
     win.dir_edit.setText(FOLDER)
     win.name_edit.setText("mouse42_day1")
@@ -121,7 +122,16 @@ def main():
     win.ard_btn.click()
     win.ir_btn.click()
     rename(win)
+    # treadmill (simulated boxes): a running mouse, reward at the tape
+    tw = win.treadmill_window
+    tw._forced_backend = SimBackend(speed_cm_s=25.0)
+    win.tread_panel.lap_chk.setChecked(True)
+    win.tread_panel._toggle()
     wait(app, 1.5)
+    win.tabs.setCurrentWidget(win.settings_scroll)
+    wait(app, 0.3)
+    save(win, "9_settings.png")
+    win.show_camera()
 
     # calibration with the test ruler
     dlg = CalibrationDialog(win.camera, None, win)
@@ -178,6 +188,13 @@ def main():
     wait(app, 0.3)
     save(win.scope.parentWidget(), "7_signals_zoom.png")
     win.freeze_btn.setChecked(False)
+
+    # the full treadmill page
+    win.show_treadmill()
+    wait(app, 1.0)
+    save(win, "10_treadmill.png")
+    win.show_camera()
+    tw.stop()
 
     # probe planner, two probes in the SC
     pw = win.show_probe_planner()

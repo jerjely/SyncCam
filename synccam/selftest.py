@@ -756,7 +756,7 @@ def t_gui(ctx):
     win.ir_btn.click()
     assert win.stream is not None, "simulated Arduino did not connect"
     _pump(app, lambda: win.camera.latest is not None and win.stream.total > 2000, 5, "camera and Arduino data")
-    assert win.ir_btn.text() == "IR LED (D8): ON", win.ir_btn.text()
+    assert win.ir_btn.text() == "IR LED: ON" and "D8" in win.ir_btn.toolTip(), win.ir_btn.text()
     _pump(app, lambda: win.stream.last_led, 3, "IR LED on")
     assert win.rec_btn.isEnabled()
     assert win.camera.latest.image.ndim == 2, "preview should be greyscale by default"
@@ -868,7 +868,11 @@ def t_gui(ctx):
         assert all(b.isVisible() for b in boxes)
         for b in boxes:
             assert b.height() >= b.minimumSizeHint().height() - 1, f"{b.title()} squashed at {size}"
-        rects = [b.geometry().translated(b.parentWidget().mapTo(win, b.geometry().topLeft()) - b.geometry().topLeft()) for b in boxes]   # window coordinates
+        # the visible part of each box in window coordinates (they sit in two scroll areas)
+        from PySide6.QtCore import QPoint
+        rects = [b.visibleRegion().boundingRect().translated(b.mapTo(win, QPoint(0, 0))) for b in boxes]
+        assert win._right_panel.width() <= win.right_scroll.viewport().width() + 1, \
+            f"camera column cut off at {size}: {win._right_panel.width()} > {win.right_scroll.viewport().width()}"
         for i in range(3):
             for j in range(i + 1, 3):
                 assert not rects[i].intersects(rects[j]), f"{boxes[i].title()} overlaps {boxes[j].title()} at {size}"
