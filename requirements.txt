@@ -3,3 +3,4 @@ pyserial>=3.5
 numpy>=1.24
 opencv-python-headless>=4.9,<6
 nidaqmx>=1.0      # LN treadmill (NI USB-6001); needs the NI-DAQmx driver at run time
+certifi

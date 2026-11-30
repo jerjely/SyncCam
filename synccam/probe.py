@@ -298,6 +298,36 @@ TREE_FILE = "structure_graph.json"
 BREGMA_CCF = (5400.0, 332.0, 5739.0)       # bregma in CCF um (AP from the front, DV from the top, ML from the left), IBL
 
 
+def ssl_context():
+    """HTTPS certificate check with the certificate list shipped with the app (certifi). The
+    Python inside the built app - and python.org Python on macOS - cannot see the system's list,
+    which gives CERTIFICATE_VERIFY_FAILED."""
+    import ssl
+    try:
+        import certifi
+        if os.path.exists(certifi.where()):
+            return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    return ssl.create_default_context()
+
+
+def _download_file(url: str, dst: str, progress=None, chunk: int = 1 << 16) -> None:
+    """Download url to dst; progress(fraction 0..1) while it runs."""
+    req = urllib.request.Request(url, headers={"User-Agent": "SyncCam"})
+    with urllib.request.urlopen(req, context=ssl_context(), timeout=60) as r, open(dst, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            b = r.read(chunk)
+            if not b:
+                break
+            f.write(b)
+            done += len(b)
+            if progress and total > 0:
+                progress(min(1.0, done / total))
+
+
 def read_nrrd(path: str):
     """Minimal NRRD reader (raw or gzip encoding), enough for the Allen annotation volumes.
     Returns (array with the NRRD axes in order, header dict)."""
@@ -362,10 +392,7 @@ class Atlas:
             dst = os.path.join(folder, name)
             tmp = dst + ".part"
 
-            def hook(blocks, bs, total, name=name):
-                if progress and total > 0:
-                    progress(name, min(1.0, blocks * bs / total))
-            urllib.request.urlretrieve(url, tmp, hook)
+            _download_file(url, tmp, (lambda f, name=name: progress(name, f)) if progress else None)
             os.replace(tmp, dst)
 
     # ------------------------------------------------------------------ lookups

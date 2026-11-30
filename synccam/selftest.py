@@ -419,7 +419,15 @@ def _fake_atlas(folder: Path):
 
 
 def t_probe(ctx):
-    from .probe import (BREGMA_CCF, PROBE_TYPES, Atlas, ProbePlan, ProbeSet, read_nrrd, segment_distance)
+    from .probe import (BREGMA_CCF, PROBE_TYPES, Atlas, ProbePlan, ProbeSet, read_nrrd, segment_distance,
+                        ssl_context)
+    # the atlas download checks HTTPS certificates with the list shipped in the app (macOS: the
+    # app cannot see the system's list - CERTIFICATE_VERIFY_FAILED without it)
+    import certifi
+    assert os.path.exists(certifi.where()), f"certificate list missing: {certifi.where()}"
+    n_ca = ssl_context().cert_store_stats().get("x509_ca", 0)
+    assert n_ca > 50, f"only {n_ca} certificates loaded"
+    ctx.log(f"    HTTPS certificates for the atlas download: {n_ca}")
     p = ProbePlan(pitch=45, distance=1230.3658)
     r = p.readouts()
     assert abs(r["depth_below_surface_um"] - 870) < 0.01 and abs(r["horizontal_travel_um"] - 870) < 0.01, r
