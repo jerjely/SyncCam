@@ -860,10 +860,16 @@ def t_gui(ctx):
     # ... and with the pupil view open (it needs the most height): the groups never overlap or get
     # squashed (pupil and signals sit in the right-hand column, which scrolls when short)
     win.pupil_show_chk.setChecked(True)
-    # long status texts (wider fonts on Windows) must not widen the columns
+    # long status texts (wider fonts on Windows) must not widen the columns, and both columns must
+    # fit into a 1100 px window
+    w0 = win._right_panel.minimumSizeHint().width()
     for lab in (win.pupil_state, win.sig_label):
         lab.setText("Eye moving 123.4 px/s · pupil dilating +12.3 %/s " * 6)
-    assert win._right_panel.minimumSizeHint().width() < 700, win._right_panel.minimumSizeHint().width()
+    w1 = win._right_panel.minimumSizeHint().width()
+    assert w1 <= w0 + 1, f"a long status text widened the camera column: {w0} -> {w1} px"
+    need = (w1 + win.right_scroll.verticalScrollBar().sizeHint().width() + win.side_scroll.minimumWidth()
+            + 12 * 3)
+    assert need <= 1100, f"the record page needs {need} px, more than a 1100 px window"
     for size, side_by_side in (((1100, 560), False), ((1300, 1000), False)):
         win.resize(*size)
         t_end = time.time() + 0.4
