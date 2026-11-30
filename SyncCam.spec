@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+
 ROOT = Path(SPECPATH)
 
 ns = {}
@@ -32,9 +34,12 @@ a = Analysis(
         (str(ROOT / "synccam" / "firmware" / "SyncCam_Arduino_328p.hex"), "synccam/firmware"),
         (str(ROOT / "synccam" / "firmware" / "SOURCE_SHA256.txt"), "synccam/firmware"),
         (str(ROOT / "firmware" / "SyncCam_Arduino" / "SyncCam_Arduino.ino"), "synccam/firmware"),
-    ],
+    ]
+    # nidaqmx (LN treadmill) and its helpers read their own package metadata at import time
+    + copy_metadata("nidaqmx", recursive=True),
     # pySerial loads its URL handlers by name at run time, so list the one the self-test uses
-    hiddenimports=["serial.urlhandler.protocol_loop", "serial.tools.list_ports"],
+    hiddenimports=["serial.urlhandler.protocol_loop", "serial.tools.list_ports"]
+                  + collect_submodules("nidaqmx"),
     excludes=["tkinter", "matplotlib", "scipy", "PIL", "yaml", "unittest", "pydoc",
               "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtWebEngineCore", "PySide6.QtNetwork",
               "PySide6.QtSql", "PySide6.QtSvg", "PySide6.QtPdf", "PySide6.Qt3DCore"],

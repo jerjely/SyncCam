@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, Q
                                QDoubleSpinBox, QFileDialog,
                                QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QProgressDialog, QPushButton, QScrollArea,
-                               QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget, QTabWidget)
 
 from . import APP_AUTHOR, APP_NAME, APP_URL, __version__
 from .app import resource_path
@@ -297,6 +297,11 @@ class PupilPlot(QWidget):
         p.setBrush(QColor("#fbfcff"))
         p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 8, 8)
         d = self.data
+        if not len(d) and self._close is None and getattr(self, "message", ""):
+            p.setPen(QColor("#8a93ad"))
+            p.drawText(QRectF(0, 0, self.width(), self.height()), int(Qt.AlignmentFlag.AlignCenter), self.message)
+            p.end()
+            return
         if len(d):
             d = d[d[:, 0] >= d[-1, 0] - self.window_s]
         ok = d[:, 1] > 0 if len(d) else np.zeros(0, bool)
@@ -428,8 +433,9 @@ class ScopeWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(110)
+        self.setMinimumHeight(80)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.show_ir = False            # the IR LED lane (its state is on the toggle button anyway)
         self.data = np.zeros((0, 3), dtype=np.int16)
         self.fs = 5000
         self.threshold = 512
@@ -441,7 +447,7 @@ class ScopeWidget(QWidget):
         self.setToolTip("Mouse wheel: zoom time.  Shift + wheel: microphone scale.")
 
     def sizeHint(self):
-        return QtCore.QSize(600, 185)
+        return QtCore.QSize(600, 150 if self.show_ir else 110)
 
     def set_pins(self, ttl: int, mic: int) -> None:
         self.lanes = [(f"TTL (A{ttl})", self.LANES[0][1]), (f"Microphone (A{mic})", self.LANES[1][1]),
@@ -473,11 +479,12 @@ class ScopeWidget(QWidget):
         p.setBrush(QColor("#fbfcff"))
         p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 8, 8)
         left, right = 118, self.width() - 10
-        lane_h = (self.height() - 16) / 3
+        lanes = self.lanes if self.show_ir else self.lanes[:2]
+        lane_h = (self.height() - 16) / len(lanes)
         width = max(10, right - left)
         n_win = max(2, int(self.window_s * self.fs))
         d = self.data[-n_win:]
-        for k, (name, colour) in enumerate(self.lanes):
+        for k, (name, colour) in enumerate(lanes):
             top = 8 + k * lane_h
             p.setPen(QColor("#5a6482"))
             p.drawText(QRectF(10, top, left - 16, lane_h), int(Qt.AlignmentFlag.AlignVCenter), name)
@@ -858,6 +865,7 @@ class MainWindow(QMainWindow):
         self.settings = settings if settings is not None else QSettings("jerjely", APP_NAME)
         self.probe_set = ProbeSet()
         self.probe_window = None
+        self.treadmill_window = None
         self.probe_atlas_folder = None        # None = the per-user config folder
         self.camera: Optional[CameraThread] = None
         self.scale: Optional[dict] = None       # {"px_per_mm", "size", "set", "method"}
@@ -897,33 +905,44 @@ class MainWindow(QMainWindow):
 
     # ---- UI ----------------------------------------------------------------
     def _build_ui(self) -> None:
+        # Tabs: the recording page (preview, signals, treadmill), the settings (camera, Arduino,
+        # recording), the full treadmill page and the probe planner (built when first opened).
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.setCentralWidget(self.tabs)
         central = QWidget()
-        self.setCentralWidget(central)
+        self.tabs.addTab(central, "Record")
+        self.settings_scroll = QScrollArea()
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        settings_panel = QWidget()
+        settings_panel.setObjectName("settingsPanel")
+        self.settings_scroll.setWidget(settings_panel)
+        self.tabs.addTab(self.settings_scroll, "Settings")
+        self._tool_pages = {}
+        for key, title in (("treadmill", "Treadmill"), ("probe", "Probe")):
+            page = QScrollArea()
+            page.setWidgetResizable(True)
+            page.setFrameShape(QFrame.Shape.NoFrame)
+            self._tool_pages[key] = page
+            self.tabs.addTab(page, title)
+        self.tabs.currentChanged.connect(self._tab_changed)
         outer = QHBoxLayout(central)
         outer.setContentsMargins(12, 6, 12, 8)
         outer.setSpacing(12)
-        # The left column scrolls instead of being squashed on short screens
+        W = 380
+        # settings page: two columns of groups
+        scols = QHBoxLayout(settings_panel)
+        scols.setContentsMargins(12, 10, 12, 10)
+        scols.setSpacing(14)
+        col_a, col_b = QVBoxLayout(), QVBoxLayout()
+        for c in (col_a, col_b):
+            c.setSpacing(10)
+            scols.addLayout(c, 0)
+        scols.addStretch(1)
+        left = col_a
+        # The recording page scrolls instead of being squashed on short screens
         # (small laptops, or Windows display scaling at 125-150 %).
-        W = 350
-        left_panel = QWidget()
-        left = QVBoxLayout(left_panel)
-        left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(6)
-        self.left_scroll = QScrollArea()
-        self.left_scroll.setWidget(left_panel)
-        self.left_scroll.setWidgetResizable(True)
-        self.left_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.left_scroll.setFixedWidth(W + 6 + self.left_scroll.verticalScrollBar().sizeHint().width())
-        left_panel.setObjectName("leftPanel")
-        self.left_scroll.setObjectName("leftScroll")
-        self.left_scroll.setStyleSheet("#leftScroll, #leftPanel { background: transparent; }")
-        self.left_scroll.viewport().setAutoFillBackground(False)
-        left_col = QVBoxLayout()
-        left_col.setSpacing(6)
-        left_col.addWidget(self.left_scroll, 1)
-        # The right column scrolls too: with the pupil view open it needs more height than a
-        # laptop at 125-150 % scaling has, and Qt would otherwise draw the groups over each other.
         right_panel = QWidget()
         right_panel.setObjectName("rightPanel")
         right = QVBoxLayout(right_panel)
@@ -939,7 +958,6 @@ class MainWindow(QMainWindow):
         self.right_scroll.viewport().setAutoFillBackground(False)
         self._right_panel = right_panel
         self.right_scroll.viewport().installEventFilter(self)    # re-arrange when the column resizes
-        outer.addLayout(left_col, 0)
         outer.addWidget(self.right_scroll, 1)
 
         # 1 camera
@@ -984,6 +1002,7 @@ class MainWindow(QMainWindow):
         left.addWidget(box)
 
         # 2 arduino
+        left = col_b
         box = QGroupBox("2  Arduino")
         box.setFixedWidth(W)
         form = QFormLayout(box)
@@ -1043,14 +1062,10 @@ class MainWindow(QMainWindow):
         form.addRow(self.ard_status)
         left.addWidget(box)
 
-        # 3 IR LED
-        box = QGroupBox("3  IR LED")
-        box.setFixedWidth(W)
-        v = QVBoxLayout(box)
+        # IR LED: a toggle above the preview; the sync blinks are a recording setting
         self.ir_btn = QPushButton("IR LED: OFF")
+        self.ir_btn.setObjectName("irToggle")
         self.ir_btn.setCheckable(True)
-        self.ir_btn.setMinimumHeight(36)
-        v.addWidget(self.ir_btn)
         self.ir_btn.setToolTip("Switched by the Arduino. It stays as you set it until you switch it "
                                "or disconnect.")
         self.blink_chk = QCheckBox("IR sync blinks at start and end")
@@ -1059,14 +1074,11 @@ class MainWindow(QMainWindow):
                                   "for 0.1 s. From the dimmed frames and the Arduino-recorded LED moments SyncCam "
                                   "measures the camera delay and saves exposure-corrected frame times "
                                   "(time_exposure_s in frames.csv).")
-        v.addWidget(self.blink_chk)
-        left.addWidget(box)
 
-        # 4 recording
-        box = QGroupBox("4  Recording")
-        box.setFixedWidth(self.left_scroll.width())
-        v = QVBoxLayout(box)
-        form = QFormLayout()
+        # 3 recording settings
+        box = QGroupBox("3  Recording")
+        box.setFixedWidth(W)
+        form = QFormLayout(box)
         self.dir_edit = QLineEdit(str(Path.home() / "SyncCam recordings"))
         self.dir_btn = QPushButton("Browse")
         self.dir_btn.setStyleSheet("padding: 6px 8px;")
@@ -1074,32 +1086,51 @@ class MainWindow(QMainWindow):
         row.addWidget(self.dir_edit, 1)
         row.addWidget(self.dir_btn)
         form.addRow("Folder", row)
+        form.addRow(self.blink_chk)
+        col_b.addWidget(box)
+        col_a.addStretch(1)
+        col_b.addStretch(1)
+
+        # recording page: toolbar above the preview
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.ir_btn.setMinimumHeight(34)
+        bar.addWidget(self.ir_btn)
+        bar.addSpacing(8)
+        bar.addWidget(QLabel("Name"))
         self.name_edit = QLineEdit("session")
         self.name_edit.setPlaceholderText("animal / session name")
-        form.addRow("Name", self.name_edit)
-        v.addLayout(form)
+        self.name_edit.setMinimumWidth(90)
+        bar.addWidget(self.name_edit, 1)
         self.rec_btn = QPushButton("Record")
         self.rec_btn.setObjectName("record")
+        self.rec_btn.setMinimumWidth(110)
+        bar.addWidget(self.rec_btn)
         self.open_btn = QPushButton("Open folder")
         self.open_btn.setToolTip("Open the last recording's folder")
-        self.open_btn.setMinimumHeight(40)
-        row = QHBoxLayout()
-        row.addWidget(self.rec_btn, 1)
-        row.addWidget(self.open_btn)
-        v.addLayout(row)
+        bar.addWidget(self.open_btn)
+        self.picture_btn = QPushButton("Picture")
+        self.picture_btn.setCheckable(True)
+        self.picture_btn.setToolTip("Show the picture controls (greyscale, brightness, contrast, gamma)")
+        bar.addWidget(self.picture_btn)
+        right.addLayout(bar)
+        # status next to the tabs (saves a row for the preview)
+        corner = QWidget()
+        info = QHBoxLayout(corner)
+        info.setContentsMargins(0, 0, 8, 0)
+        info.setSpacing(12)
         self.rec_status = QLabel("Not recording.")
-        self.rec_status.setWordWrap(True)
-        self.rec_status.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.rec_status.setMinimumHeight(3 * self.rec_status.fontMetrics().lineSpacing() + 4)
-        v.addWidget(self.rec_status)
+        self.rec_status.setWordWrap(False)
+        info.addWidget(self.rec_status)
+        self.quick_status = QLabel()
+        self.quick_status.setTextFormat(Qt.TextFormat.RichText)
+        self.quick_status.setToolTip("Open the camera and connect the Arduino in the Settings tab")
+        info.addWidget(self.quick_status)
+        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self.probe_label = QLabel()
         self.probe_label.setStyleSheet("color: #4a5568;")
-        self.probe_label.setToolTip("Probe plan saved into session.json (Tools > Probe...)")
+        self.probe_label.setToolTip("Probe plan saved into session.json (Probe tab)")
         self.probe_label.setWordWrap(True)
-        v.addWidget(self.probe_label)
-        box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        left_col.addWidget(box, 0)
-        left.addStretch(1)
 
         # preview
         box = QGroupBox("Camera preview")
@@ -1107,6 +1138,12 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(box)
         self.view = VideoView()
         v.addWidget(self.view, 1)
+        # picture controls, hidden behind the "Picture" toggle in the toolbar to give the preview room
+        self.picture_controls = QWidget()
+        pv = QVBoxLayout(self.picture_controls)
+        pv.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self.picture_controls)
+        v = pv
         row = QHBoxLayout()
         self.grey_chk = QCheckBox("Greyscale")
         self.grey_chk.setChecked(True)
@@ -1118,7 +1155,7 @@ class MainWindow(QMainWindow):
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(lo, hi)
             sl.setValue(val)
-            sl.setMinimumWidth(50)
+            sl.setMinimumWidth(36)
             lab = QLabel()
             lab.setMinimumWidth(34)
             lab.setStyleSheet("color: #5a6482;")
@@ -1131,8 +1168,6 @@ class MainWindow(QMainWindow):
         self.auto_btn = QPushButton("Auto")
         self.auto_btn.setToolTip("Set brightness and contrast from the current picture")
         self.reset_btn = QPushButton("Reset")
-        row.addWidget(self.auto_btn)
-        row.addWidget(self.reset_btn)
         v.addLayout(row)
         self.adjust_rec_chk = QCheckBox("Record the adjusted picture")
         self.adjust_rec_chk.setToolTip("Untick to record the camera's original image; the adjustments then "
@@ -1140,14 +1175,18 @@ class MainWindow(QMainWindow):
         self.adjust_rec_chk.setChecked(True)
         row = QHBoxLayout()
         row.addWidget(self.adjust_rec_chk)
-        row.addSpacing(16)
+        row.addStretch(1)
+        row.addWidget(self.auto_btn)
+        row.addWidget(self.reset_btn)
+        v.addLayout(row)
+        pupil_row = row = QHBoxLayout()               # goes into the pupil panel below
         self.pupil_chk = QCheckBox("Track pupil")
         self.pupil_chk.setToolTip("Find the pupil inside the eye box in every frame. Drag a box around the "
                                   "eye in the picture. Pupil x, y and diameter are saved in frames.csv.")
         row.addWidget(self.pupil_chk)
-        self.pupil_show_chk = QCheckBox("Show pupil view")
+        self.pupil_show_chk = QCheckBox("Show outline")
         self.pupil_show_chk.setChecked(True)
-        self.pupil_show_chk.setToolTip("Hide or show the outline and the pupil plots. Tracking and saving "
+        self.pupil_show_chk.setToolTip("Hide or show the pupil outline in the picture. Tracking and saving "
                                        "carry on either way.")
         row.addWidget(self.pupil_show_chk)
         row.addWidget(QLabel("Threshold"))
@@ -1158,29 +1197,32 @@ class MainWindow(QMainWindow):
         self.pupil_sens.setToolTip("Move right if the outline is smaller than the pupil, left if it spills "
                                    "over the iris. The pixels counted as pupil show in red while you move it.")
         row.addWidget(self.pupil_sens, 1)
-        v.addLayout(row)
         right.addWidget(box, 1)
 
-        # pupil
+        # pupil (always under the preview)
         self.pupil_box = QGroupBox("Pupil")
+        self.pupil_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         v = QVBoxLayout(self.pupil_box)
+        v.addLayout(pupil_row)
         self.pupil_plot = PupilPlot()
+        self.pupil_plot.setMaximumHeight(130)         # the preview gets the rest of the height
         self.pupil_plot.on_wheel = self._pupil_wheel
         v.addWidget(self.pupil_plot)
         self.pupil_state = QLabel()
         self.pupil_state.setTextFormat(Qt.TextFormat.RichText)
-        self.pupil_state.setWordWrap(True)         # narrow when the panels sit side by side
+        self.pupil_state.setWordWrap(False)
+        self.pupil_state.setFixedHeight(self.pupil_state.fontMetrics().lineSpacing() + 4)
         self.pupil_state.setToolTip("Eye movement from the pupil centre's speed over the last 0.2 s (moving above "
                                     "20 px/s); pupil from its diameter trend over the last 1 s (dilating or "
                                     "constricting beyond 8 % per second). Saved per frame in frames.csv.")
         v.addWidget(self.pupil_state)
-        self.pupil_box.setVisible(False)
+        self.pupil_plot.message = "Tick Track pupil and drag a box around the eye in the picture"
+        right.addWidget(self.pupil_box, 0)
         # Pupil and signals sit under the preview; on a short screen they go side by side
         # (see _arrange_right) so the preview keeps its height and nothing has to scroll.
         self.bottom_row = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self.bottom_row.setSpacing(6)
-        right.addLayout(self.bottom_row, 0)
-        self.bottom_row.addWidget(self.pupil_box, 1)
+
 
         # signals
         box = QGroupBox("Arduino signals")
@@ -1195,31 +1237,62 @@ class MainWindow(QMainWindow):
             self.window_combo.addItem(f"last {ScopeWidget.fmt_window(w)}", w)
         self.window_combo.setCurrentIndex(ScopeWidget.WINDOWS.index(5.0))
         row.addWidget(self.window_combo)
-        row.addSpacing(10)
-        row.addWidget(QLabel("Mic scale"))
+        row.addSpacing(6)
+        row.addWidget(QLabel("Mic"))
         self.mic_combo = QComboBox()
         for m in ScopeWidget.MIC_SCALES:
             self.mic_combo.addItem("Auto" if m == 0 else f"\u00b1{m}", m)
         row.addWidget(self.mic_combo)
-        row.addSpacing(10)
+        row.addSpacing(6)
         self.freeze_btn = QPushButton("Freeze")
         self.freeze_btn.setCheckable(True)
         row.addWidget(self.freeze_btn)
         row.addStretch(1)
         wheel = QLabel("Wheel: zoom  ·  Shift+wheel: mic")
         wheel.setStyleSheet("color: #8a93ad;")
-        row.addWidget(wheel)
+        wheel.setVisible(False)                   # narrow column: the plot's tooltip says it
         self.wheel_hint = wheel
         v.addLayout(row)
         self.sig_label = hint("")
+        self.sig_label.setWordWrap(False)
+        self.sig_label.setFixedHeight(self.sig_label.fontMetrics().lineSpacing() + 4)      # no jumping
         v.addWidget(self.sig_label)
         self.signals_box = box
-        self.bottom_row.addWidget(box, 1)
+        self.bottom_row.addWidget(box, 0)
+
+        # right-hand column: treadmill, pupil plots, Arduino signals (scrolls on short screens), so
+        # the preview gets the full height and as much width as the camera picture can use
+        from .treadmill_gui import TreadmillPanel
+        side_panel = QWidget()
+        side_panel.setObjectName("sidePanel")
+        side = QVBoxLayout(side_panel)
+        side.setContentsMargins(0, 0, 4, 0)
+        side.setSpacing(6)
+        self.tread_panel = TreadmillPanel(self._ensure_treadmill())
+        side.addWidget(self.tread_panel, 0)
+        side.addLayout(self.bottom_row)
+        side.addWidget(self.probe_label)
+        side.addStretch(1)
+        self.side_scroll = QScrollArea()
+        self.side_scroll.setObjectName("sideScroll")
+        self.side_scroll.setWidget(side_panel)
+        self.side_scroll.setWidgetResizable(True)
+        self.side_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.side_scroll.setStyleSheet("#sideScroll, #sidePanel { background: transparent; }")
+        self.side_scroll.viewport().setAutoFillBackground(False)
+        self.side_scroll.setMinimumWidth(340)
+        outer.addWidget(self.side_scroll, 1)              # half the window: camera | treadmill + signals
 
         self.statusBar().addWidget(hint("Frame times, Arduino samples and TTL edges are all saved on the "
                                         "computer clock, so the video lines up with the Neuropixels TTL."), 1)
 
         # signals
+        # the pupil panel never grows past its content: spare height goes to the preview
+        self.pupil_box.setMaximumHeight(self.pupil_box.minimumSizeHint().height()
+                                        + self.pupil_plot.maximumHeight() - self.pupil_plot.minimumHeight())
+        self.picture_btn.toggled.connect(self._picture_toggled)
+        self.picture_controls.setVisible(False)
         self.scan_btn.clicked.connect(self.scan)
         self.cam_btn.clicked.connect(self._toggle_camera)
         self.calib_btn.clicked.connect(self.calibrate)
@@ -1266,11 +1339,6 @@ class MainWindow(QMainWindow):
         a = QAction("Save sketch (.ino) for the Arduino IDE...", self)
         a.triggered.connect(self._save_sketch)
         am.addAction(a)
-        tm = self.menuBar().addMenu("&Tools")
-        a = QAction("Probe...", self)
-        a.setToolTip("Angled Neuropixels insertion planner (one or two probes) with an atlas view")
-        a.triggered.connect(self.show_probe_planner)
-        tm.addAction(a)
         h = self.menuBar().addMenu("&Help")
         a = QAction(f"About {APP_NAME}", self)
         a.setMenuRole(QAction.MenuRole.AboutRole)
@@ -1279,16 +1347,45 @@ class MainWindow(QMainWindow):
 
     # ---- settings ----------------------------------------------------------
     # ---- probe planner -----------------------------------------------------
-    def show_probe_planner(self):
+    def _embed(self, key: str, widget) -> None:
+        widget.setWindowFlags(Qt.WindowType.Widget)     # a tab page, not a separate window
+        self._tool_pages[key].setWidget(widget)
+
+    def _ensure_probe(self):
         if self.probe_window is None:
             from .probe_gui import ProbePlannerWindow
-            self.probe_window = ProbePlannerWindow(self.probe_set, APP_NAME, self,
+            self.probe_window = ProbePlannerWindow(self.probe_set, APP_NAME, None,
                                                    atlas_folder=self.probe_atlas_folder)
             self.probe_window.changed.connect(self._probe_changed)
-        self.probe_window.show()
-        self.probe_window.raise_()
-        self.probe_window.activateWindow()
+            self._embed("probe", self.probe_window)
         return self.probe_window
+
+    def _ensure_treadmill(self):
+        if self.treadmill_window is None:
+            from .treadmill_gui import TreadmillWindow
+            self.treadmill_window = TreadmillWindow(None, save_dir=self.dir_edit.text() or None)
+            self._embed("treadmill", self.treadmill_window)
+        return self.treadmill_window
+
+    def _tab_changed(self, index: int) -> None:
+        w = self.tabs.widget(index)
+        if w is self._tool_pages.get("probe"):
+            self._ensure_probe()
+        elif w is self._tool_pages.get("treadmill"):
+            self._ensure_treadmill()
+
+    def show_camera(self):
+        self.tabs.setCurrentIndex(0)
+
+    def show_probe_planner(self):
+        pw = self._ensure_probe()
+        self.tabs.setCurrentWidget(self._tool_pages["probe"])
+        return pw
+
+    def show_treadmill(self):
+        tw = self._ensure_treadmill()
+        self.tabs.setCurrentWidget(self._tool_pages["treadmill"])
+        return tw
 
     def _probe_atlas(self):
         return self.probe_window.atlas if self.probe_window is not None else None
@@ -1301,11 +1398,12 @@ class MainWindow(QMainWindow):
         if ca is not None:
             text += f"  ·  closest A–B {ca:.0f} µm"
         self.probe_label.setText(text)
-        self.probe_label.setToolTip(text + "\nSaved into session.json at every recording (Tools > Probe...)")
+        self.probe_label.setToolTip(text + "\nSaved into session.json at every recording (Probe tab)")
         self.settings.setValue("probe_plan", self.probe_set.to_json())
 
     def _restore_settings(self) -> None:
         s = self.settings
+        self.picture_btn.setChecked(str(s.value("show_picture_controls", "false")).lower() == "true")
         self.probe_set = ProbeSet.from_json(str(s.value("probe_plan", "") or ""))
         if self.probe_window is not None:
             self.probe_window.set_probe_set(self.probe_set)
@@ -1585,28 +1683,11 @@ class MainWindow(QMainWindow):
     SIDE_BY_SIDE_PLOT_MAX = 150    # plot height cap side by side: the rest goes to the preview
 
     def _arrange_right(self) -> None:
-        """Stack the pupil and signal panels under the preview when there is room, else put them
-        side by side (small laptops, Windows scaling at 125-150 %)."""
+        """Pupil and signal panels sit stacked in the right-hand column (it scrolls when short)."""
         if not hasattr(self, "bottom_row"):
             return
-        horizontal = False
-        if self.pupil_box.isVisibleTo(self):
-            sp = self.bottom_row.spacing()
-            stacked = (self.preview_box.minimumSizeHint().height() + self.pupil_box.minimumSizeHint().height()
-                       + self.signals_box.minimumSizeHint().height() + 2 * sp)
-            horizontal = self.right_scroll.viewport().height() < stacked + self.SIDE_BY_SIDE_SPARE
-            # only if both panels still fit next to each other (the wheel hint is hidden then)
-            side_w = (self.pupil_box.minimumSizeHint().width() + self.signals_box.minimumSizeHint().width()
-                      - (self.wheel_hint.minimumSizeHint().width() if self.wheel_hint.isVisibleTo(self) else 0)
-                      + self.bottom_row.spacing() + 10)
-            horizontal = horizontal and self.right_scroll.viewport().width() >= side_w
-        want = QBoxLayout.Direction.LeftToRight if horizontal else QBoxLayout.Direction.TopToBottom
-        if self.bottom_row.direction() != want:
-            self.bottom_row.setDirection(want)
-            self.wheel_hint.setVisible(not horizontal)
-            cap = self.SIDE_BY_SIDE_PLOT_MAX if horizontal else 16777215
-            self.pupil_plot.setMaximumHeight(cap)
-            self.scope.setMaximumHeight(cap)
+        if self.bottom_row.direction() != QBoxLayout.Direction.TopToBottom:
+            self.bottom_row.setDirection(QBoxLayout.Direction.TopToBottom)
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
@@ -1617,14 +1698,19 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._arrange_right)
         return super().eventFilter(obj, ev)
 
+    def _picture_toggled(self, on: bool) -> None:
+        self.picture_controls.setVisible(on)
+        self.settings.setValue("show_picture_controls", bool(on))
+
     def _pupil_toggled(self, *_a) -> None:
         self._apply_pupil()
 
     def _pupil_view_changed(self, *_a) -> None:
         on = self.pupil_chk.isChecked()
         show = self.pupil_show_chk.isChecked()
-        self.view.show_pupil = show
-        self.pupil_box.setVisible(on and show)
+        self.view.show_pupil = show                  # the outline in the picture
+        if not on:
+            self.pupil_plot.message = "Tick Track pupil and drag a box around the eye in the picture"
         self._arrange_right()
         self.pupil_sens.setEnabled(on)
         self.pupil_show_chk.setEnabled(on)
@@ -1733,8 +1819,17 @@ class MainWindow(QMainWindow):
             st.connect(self._ir_mode(), ttl_threshold=self._threshold_adc(), pins=pins)
         except Exception as exc:
             self.ard_status.setText("")
-            QMessageBox.critical(self, "Cannot connect", f"{port}:\n\n{exc}\n\nIs another program "
-                                 "(for example the Arduino IDE's Serial Monitor) using this port?")
+            msg = str(exc)
+            if "not functioning" in msg or ", 31)" in msg:
+                hint = ("Windows can see the board but cannot talk to it. Unplug the USB cable, wait 10 s and "
+                        "plug it into another USB port. If that does not help, disconnect the wires from the "
+                        "Arduino pins (a short can stop the board) and try again.")
+            elif "denied" in msg.lower() or ", 5)" in msg:
+                hint = ("Another program has this port open - for example the Arduino IDE's Serial Monitor, or "
+                        "a SyncCam that is still running in the background (check Task Manager).")
+            else:
+                hint = "Is another program (for example the Arduino IDE's Serial Monitor) using this port?"
+            QMessageBox.critical(self, "Cannot connect", f"{port}:\n\n{msg}\n\n{hint}")
             return False
         finally:
             QApplication.restoreOverrideCursor()
@@ -1974,7 +2069,7 @@ class MainWindow(QMainWindow):
                 if cam.pupil_want_mask and time.time() > getattr(self, "_mask_until", 0):
                     cam.pupil_want_mask = False
                 self.view.mask = f.pupil.mask if (f.pupil is not None and cam.pupil_want_mask) else None
-                if cam.pupil_tracker is not None and self.pupil_box.isVisible():
+                if cam.pupil_tracker is not None:
                     self.pupil_state.setText(self._kin_text(f.kin))
                     self.pupil_plot.set_closeup(f.raw if f.raw is not None else f.image,
                                                 cam.pupil_tracker.params.box, f.pupil)
@@ -2048,6 +2143,10 @@ class MainWindow(QMainWindow):
         self.adjust_rec_chk.setEnabled(not rec)
         for w in (self.dir_edit, self.dir_btn, self.name_edit):
             w.setEnabled(not rec)
+        dot = lambda ok: f'<span style="color:{"#1f9d55" if ok else "#8a93ad"}">&#9679;</span>'
+        cam_txt = "Camera open" if cam else "No camera"
+        ard_txt = "Arduino connected" if ard else "Arduino not connected"
+        self.quick_status.setText(f"{dot(cam)} {cam_txt} &nbsp; {dot(ard)} {ard_txt}")
         self.rec_btn.setText("Stop recording" if rec else "Record")
         self.rec_btn.setEnabled(rec or cam or ard)
         self.open_btn.setEnabled(not rec)
@@ -2071,6 +2170,8 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def shutdown(self) -> None:
+        if getattr(self, "treadmill_window", None) is not None:
+            self.treadmill_window.stop()
         self._timer.stop()
         if self.recording is not None:
             self.stop_recording()

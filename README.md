@@ -216,7 +216,30 @@ Detection takes about 0.5 ms per frame and works on the original camera image, s
 brightness / contrast sliders do not change the measurement. Positions and sizes are in image pixels;
 with a calibration the `_mm` columns give millimetres.
 
-### Probe planner (Tools → Probe…)
+### Treadmill (Treadmill tab)
+
+For the Luigs & Neumann treadmill, which has an **NI USB-6001** board in each of its two boxes. Needs the free
+**NI-DAQmx** driver (Windows).
+
+| Signal | Where (sensor box = Dev1) |
+|---|---|
+| Rotary encoder A/B | port0/line0,1 and port1/line0,1 (P1.1 = PFI1) |
+| Lap photo sensor (white tape on the belt) | port2/line0 (= PFI0), high on the tape |
+| Reward dispenser (interface box = Dev2) | port0/line0: a high pulse gives a reward (*Give reward*, duration in ms) |
+
+- **Position, speed, laps:** the board's counter counts the encoder on PFI1 in hardware, so no pulse is missed
+  however fast the mouse runs. The direction comes from decoding encoder A/B on port0, and the lap sensor is polled.
+  Calibration is automatic: the counts between two tape marks are one belt length (set the belt length).
+  Forward is the direction of the first full lap (*Reverse direction* flips it).
+- All 8 analog inputs of every board are shown at 2 kHz per channel (±10 V), and every digital line as a lamp,
+  to find the lick sensor and the other signals.
+- *Pulse output* sets a digital line (or an analog output) high for a set time, to find the reward trigger.
+- *Save snapshot* writes the last 20 s of everything (CSV in a zip) to share. *Simulate* runs without hardware.
+
+Sample times are on the same computer clock as the video frames. Recording the treadmill into sessions comes
+next.
+
+### Probe planner (Probe tab)
 
 An angled Neuropixels insertion calculator with a simple Pinpoint-style view - the same as in VisRig, for **one or two
 probes** in the same mouse. Coordinates are stereotaxic, relative to bregma, in µm: AP + anterior, ML + right, DV + down.

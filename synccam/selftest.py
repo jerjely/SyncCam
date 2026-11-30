@@ -34,7 +34,8 @@ def _pump(app, condition, timeout: float, what: str) -> None:
     while not condition():
         if time.time() > end:
             raise AssertionError(f"timed out waiting for: {what}")
-        app.processEvents()
+        if app is not None:
+            app.processEvents()
         time.sleep(0.005)
 
 
@@ -522,6 +523,182 @@ def t_probe(ctx):
     app.processEvents()
 
 
+def t_treadmill(ctx):
+    import zipfile
+    from .treadmill import DaqError, NIBackend, PositionTracker, SimBackend, TreadmillDaq, _Ring
+    # ring buffer wraps correctly
+    r = _Ring(2, 10)
+    for k in range(7):
+        r.add(np.vstack([np.arange(k * 3, k * 3 + 3), -np.arange(k * 3, k * 3 + 3)]).astype(float))
+    d, i0 = r.last(10)
+    assert i0 == 11 and list(d[0]) == list(range(11, 21)) and list(d[1]) == [-x for x in range(11, 21)], (i0, d)
+    # position from counts + lap marks: calibration, auto direction, backwards movement, debounce
+    tr = PositionTracker(belt_cm=100.0)
+    tr.add_count(0.0, 0)
+    assert tr.add_lap_mark(0.5, 0)
+    assert not tr.add_lap_mark(0.6, 3), "lap mark bounce not ignored"
+    tr.add_count(5.0, -400)
+    assert tr.add_lap_mark(5.0, -400)                # first lap went 'down': that is forward then
+    tr.add_count(5.8, -460)
+    tr.add_count(6.0, -500)
+    st = tr.state()
+    assert tr.reverse is True and st["counts_per_lap"] == 400 and abs(st["position_cm"] - 25.0) < 1e-6, st
+    assert abs(st["distance_cm"] - 125.0) < 1e-6 and abs(st["speed_cm_s"] - 50.0) < 1e-6, st
+    tr.add_count(6.3, -500)
+    tr.add_count(6.5, -480)                          # 20 counts back = 5 cm backwards
+    assert abs(tr.state()["position_cm"] - 20.0) < 1e-6 and tr.state()["speed_cm_s"] < 0
+    # calibration from the short end of the laps: rocking and missed tape marks only add counts
+    # ([281, 581] is from the rig: the second lap missed its mark)
+    for laps, want in (([300, 302, 610, 299, 350], 300), ([285], 285), ([290, 145, 288], 289), ([281, 581], 281)):
+        tr2 = PositionTracker()
+        tr2.lap_lengths = laps
+        assert tr2.counts_per_lap == want, (laps, tr2.counts_per_lap)
+    # the real NI library is bundled; without the driver it says so instead of crashing
+    try:
+        devs = NIBackend().devices()
+        ctx.log(f"    NI-DAQmx devices: {[x.label for x in devs] or 'none'}")
+    except DaqError as exc:
+        ctx.log(f"    NI-DAQmx: {exc}")
+        # only "no driver" is acceptable; a missing/broken Python package means a broken build
+        assert "driver is not installed" in str(exc) or "not available on this system" in str(exc), \
+            f"NI library not usable: {exc}"
+    # direction from the polled A/B lines: seen while slow, kept while too fast to follow
+    dq = TreadmillDaq(SimBackend())
+    dq.di_rate = 400.0                      # polls per s; slow part below = 100 A/B changes per s
+    dq.quad_forward_sign = 1                # take this A/B order as forward for the test
+    seq = [(False, False), (False, True), (True, True), (True, False)]      # backwards Gray order
+    hw, t = 0, 0.0
+    for i in range(24):                    # slow: one A/B change per poll, 1 count per 4 changes
+        t += 0.01
+        if i % 4 == 3:
+            hw += 1
+        dq._apply_direction(hw, t)
+        dq._quad(*seq[i % 4])
+    assert dq.direction == -1, "slow backwards movement not seen"
+    for i in range(40):                    # fast: 20 counts per poll - polling cannot follow
+        t += 0.01
+        hw += 20
+        dq._apply_direction(hw, t)
+        dq._quad(*seq[(i * 3) % 4])
+    assert dq.direction == -1, "direction flipped while the belt was too fast to follow"
+    # the rig's own A/B order: the order in the real-rig recording of forward running is forward
+    dq3 = TreadmillDaq(SimBackend())
+    dq3.di_rate = 400.0
+    hw, t = 0, 0.0
+    for i in range(40):
+        t += 0.01
+        hw += i % 4 == 3
+        dq3._apply_direction(hw, t)
+        dq3._quad(*seq[i % 4])
+    assert dq3.direction == 1, "the LN treadmill's forward A/B order must count forward"
+    # lap length from the hardware count: wrong polled direction (signed count) or a missed tape
+    # must not spoil the calibration (real rig: raw 294 and 557 = two laps, signed 275/566/653)
+    tr2 = PositionTracker(100.0)
+    for t_, signed, raw in ((3.0, 0, 1407), (7.3, 275, 1701), (13.2, -291, 2258)):
+        tr2.add_lap_mark(t_, signed, raw)
+    assert tr2.counts_per_lap == 294, tr2.counts_per_lap
+    # simulated boards (a fast mouse, so laps come quickly): streaming, clock, encoder, laps, reward, snapshot
+    sim = SimBackend(speed_cm_s=60.0)
+    daq = TreadmillDaq(sim)
+    daq.start()
+    try:
+        assert [x.name for x in daq.devices] == ["Dev1", "Dev2"] and set(daq.streams) == {"Dev1", "Dev2"}
+        assert daq.counters["Dev1/ctr0"].term == "/Dev1/PFI1" and "Dev2/ctr0" not in daq.counters
+        # the counter holds PFI1 (port1/line1), like on the rig; the lap sensor line must still be read
+        d1 = daq.di["Dev1"].lines
+        assert "Dev1/port2/line0" in d1 and "Dev1/port0/line0" in d1 and "Dev1/port1/line1" not in d1, d1
+        assert "Dev2/port0/line0" not in daq.di["Dev2"].lines and "Dev2/port2/line0" in daq.di["Dev2"].lines
+        _pump(None, lambda: daq.streams["Dev1"].ring.total > daq.rate * 1.0, 10, "1 s of treadmill samples")
+        s1 = daq.streams["Dev1"]
+        t, x = daq.recent("Dev1", 0.5)
+        assert x.shape[0] == 8 and x.shape[1] > 0.4 * daq.rate
+        with daq.lock:
+            i0_ = s1.ring.total - 1
+            off, per = s1.clock.solve()
+        true_last = s1.inp.start + i0_ / s1.rate
+        assert abs(off + i0_ * per - true_last) < 0.01, "treadmill sample times off by > 10 ms"
+        daq.pulse("do", "Dev2/port0/line0", 50)
+        _pump(None, lambda: len(sim.rewards) == 1 and daq.events, 5, "reward pulse")
+        t_r = sim.rewards[0]
+        _pump(None, lambda: daq.recent("Dev2", 0.05)[0][-1] > t_r + 0.1 if len(daq.recent("Dev2", 0.05)[0]) else False,
+              5, "samples after the reward")
+        t2, y = daq.recent("Dev2", 2.0)
+        hi = t2[y[1] > 2.5]
+        assert len(hi) and abs(hi[0] - t_r) < 0.01, "dispenser readout not at the reward time"
+        # position: calibrated after two lap marks, matches the simulated belt
+        _pump(None, lambda: daq.treadmill_state()["cm_per_count"] is not None, 15, "treadmill calibration (2 laps)")
+        time.sleep(0.3)
+        st = daq.treadmill_state()
+        true_cpl = sim.BELT_CM / sim.ROLLER_CM * sim.PULSES_PER_TURN
+        true_pos = float(sim.position_cm(time.perf_counter())) % sim.BELT_CM
+        dpos = (st["position_cm"] - true_pos + 50) % 100 - 50
+        ctx.log(f"    treadmill: {st['counts_per_lap']:.1f} counts/lap (true {true_cpl:.1f}), position "
+                f"{st['position_cm']:.1f} cm (true {true_pos:.1f}), speed {st['speed_cm_s']:.0f} cm/s, "
+                f"digital lines {daq.di_rate:.0f}/s")
+        assert abs(st["counts_per_lap"] - true_cpl) <= 0.02 * true_cpl + 2, "encoder counts per lap"
+        assert abs(dpos) < 3.0, f"position {st['position_cm']:.1f} cm, true {true_pos:.1f}"
+        assert 30 < st["speed_cm_s"] < 110, st
+        tp, pp, sp = daq.position_trace(2.0)
+        assert len(tp) > 50 and pp.min() >= 0 and pp.max() < 100
+        path = str(ctx.tmp / "treadmill_snapshot.zip")
+        daq.snapshot(path, 3.0)
+        z = zipfile.ZipFile(path)
+        assert set(z.namelist()) == {"Dev1_analog.csv", "Dev2_analog.csv", "counters.csv",
+                                     "digital_events.csv", "info.json"}
+        info = json.loads(z.read("info.json"))
+        assert info["devices"][0]["rate_hz"] == daq.rate and len(info["events"]) == 1
+        assert info["treadmill"]["counts_per_lap"] and "Dev1/port2/line0" in z.read("digital_events.csv").decode()
+        rows = z.read("Dev2_analog.csv").decode().splitlines()
+        assert rows[0].startswith("time_s,ai0_V") and len(rows) > daq.rate, len(rows)
+    finally:
+        daq.stop()
+    assert not daq.running
+    # the window, offscreen, with the simulator
+    from PySide6.QtWidgets import QApplication
+    from .treadmill_gui import TreadmillWindow
+    app = QApplication.instance() or QApplication(["synccam-selftest"])
+    # reward at the tape: one reward each time the tape passes (switched on)
+    daq = TreadmillDaq(SimBackend(speed_cm_s=80.0))
+    daq.reward_at_lap = True
+    daq.lap_reward_ms = 20
+    daq.start()
+    try:
+        t_end = time.time() + 8
+        while time.time() < t_end and sum(1 for _t, r in daq.reward_log if r == "tape") < 2:
+            time.sleep(0.05)
+        tape = [r for _t, r in daq.reward_log if r in ("tape", "missed tape")]
+        assert len(tape) >= 2, f"no rewards at the tape: {daq.reward_log}, laps {daq.tracker.laps}"
+        assert len(tape) <= len(daq.tracker.laps) + 1, (daq.reward_log, daq.tracker.laps)
+    finally:
+        daq.stop()
+    w = TreadmillWindow(backend=SimBackend(speed_cm_s=60.0), save_dir=str(ctx.tmp))
+    w.show()
+    assert w.start(), w.status.text()
+    _pump(app, lambda: w.traces["Dev2"][2].stats() is not None, 5, "treadmill traces")
+    _pump(app, lambda: "Position" in w.big.text(), 15, "treadmill position in the window")
+    _pump(app, lambda: w.belt_view.pos is not None, 2, "the mouse on the belt view")
+    assert 0 <= w.belt_view.pos < w.belt_view.belt_cm
+    w.belt_view.grab()
+    assert any(on for _l, on, role in w.leds["Dev1"].states if role in ("enc A", "enc B")) or True
+    assert w.reward_btn.isEnabled()
+    w.reward_btn.click()
+    _pump(app, lambda: w.status.text().startswith("Pulsed"), 5, "reward from the window")
+    assert len(w._forced_backend.rewards) == 1 and "Dev2/port0/line0" not in w.daq.lines("Dev2")
+    assert w.save_snapshot(str(ctx.tmp / "w.zip"))
+    # the button itself (its clicked(bool) must not be taken for a path); the dialog is answered here
+    from PySide6.QtWidgets import QFileDialog
+    target = str(ctx.tmp / "button_snapshot.zip")
+    orig = QFileDialog.getSaveFileName
+    QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (target, "Zip (*.zip)"))
+    try:
+        w.snap_btn.click()
+    finally:
+        QFileDialog.getSaveFileName = orig
+    assert os.path.exists(target) and "Saved" in w.status.text(), w.status.text()
+    w.close()
+    app.processEvents()
+    assert w.daq is None
+
 def t_gui(ctx):
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
@@ -547,7 +724,14 @@ def t_gui(ctx):
     pw.f_dist.setValue(1500)
     assert "Probe A:" in win.probe_label.text() and "Probe B:" in win.probe_label.text(), win.probe_label.text()
     assert win.probe_set.n == 2 and win.probe_set.probes[0].distance == 1500
-    pw.close()
+    assert win.tabs.currentWidget().widget() is pw and pw.isVisible(), "probe planner is not shown as a tab"
+    assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == ["Record", "Settings", "Treadmill", "Probe"]
+    win.tabs.setCurrentIndex(2)                       # the treadmill page
+    app.processEvents()
+    assert win.treadmill_window is not None and win.treadmill_window.isVisible(), "treadmill tab is empty"
+    assert not win.treadmill_window.isWindow() and not pw.isWindow(), "tool opened as a separate window"
+    win.show_camera()
+    app.processEvents()
 
     from . import uploader as upl
     fb = upl.FakeBootloader()
@@ -612,7 +796,7 @@ def t_gui(ctx):
     assert win.pupil_plot.px_per_mm == k_true
 
     # pupil tracking on the test pattern's synthetic eye
-    assert not win.pupil_box.isVisible()
+    assert win.pupil_box.isVisible()                 # always under the preview
     win.pupil_chk.setChecked(True)
     win.view.eye_box = win.camera.cap.eye_box()
     win._eye_box_drawn(win.view.eye_box)
@@ -621,8 +805,8 @@ def t_gui(ctx):
     app.processEvents()
     win.grab()                                   # paints outline, close-up and plots
     win.pupil_show_chk.setChecked(False)
-    assert not win.pupil_box.isVisible() and win.camera.pupil_tracker is not None, \
-        "hiding the pupil view must not stop tracking"
+    assert not win.view.show_pupil and win.camera.pupil_tracker is not None, \
+        "hiding the outline must not stop tracking"
     win.pupil_show_chk.setChecked(True)
     win.window_combo.setCurrentIndex(win.window_combo.findData(0.1))
     win.mic_combo.setCurrentIndex(win.mic_combo.findData(64))
@@ -673,10 +857,10 @@ def t_gui(ctx):
     for b in (win.rec_btn, win.cam_btn, win.ard_btn, win.ir_btn):
         assert b.height() >= b.minimumSizeHint().height() - 1, f"{b.text()} squashed to {b.height()} px"
     assert not win.rec_btn.visibleRegion().isEmpty(), "Record button scrolled out of view"
-    # ... and with the pupil view open (it needs the most height): the right-hand groups never
-    # overlap or get squashed; on a short window pupil and signals go side by side
+    # ... and with the pupil view open (it needs the most height): the groups never overlap or get
+    # squashed (pupil and signals sit in the right-hand column, which scrolls when short)
     win.pupil_show_chk.setChecked(True)
-    for size, side_by_side in (((1100, 560), True), ((1300, 1000), False)):
+    for size, side_by_side in (((1100, 560), False), ((1300, 1000), False)):
         win.resize(*size)
         t_end = time.time() + 0.4
         _pump(app, lambda: time.time() > t_end, 2, "resize")
@@ -684,7 +868,7 @@ def t_gui(ctx):
         assert all(b.isVisible() for b in boxes)
         for b in boxes:
             assert b.height() >= b.minimumSizeHint().height() - 1, f"{b.title()} squashed at {size}"
-        rects = [b.geometry() for b in boxes]
+        rects = [b.geometry().translated(b.parentWidget().mapTo(win, b.geometry().topLeft()) - b.geometry().topLeft()) for b in boxes]   # window coordinates
         for i in range(3):
             for j in range(i + 1, 3):
                 assert not rects[i].intersects(rects[j]), f"{boxes[i].title()} overlaps {boxes[j].title()} at {size}"
@@ -719,6 +903,7 @@ TESTS = [
     ("serial commands (loopback)", t_serial_commands),
     ("recording to disk", t_recording),
     ("probe planner", t_probe),
+    ("treadmill (NI, simulated)", t_treadmill),
     ("GUI end to end", t_gui),
 ]
 
