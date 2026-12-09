@@ -679,6 +679,26 @@ def t_treadmill(ctx):
         assert len(tape) <= len(daq.tracker.laps) + 1, (daq.reward_log, daq.tracker.laps)
     finally:
         daq.stop()
+    # licks on Dev2/ai0 (the simulated mouse licks at 7 Hz between 70 and 90 cm) and reward on lick
+    daq = TreadmillDaq(SimBackend(speed_cm_s=40.0))
+    daq.reward_on_lick = True
+    daq.lap_reward_ms = 20
+    daq.start()
+    try:
+        t_end = time.time() + 9
+        while time.time() < t_end and not any(r == "lick" for _t, r in daq.reward_log):
+            time.sleep(0.05)
+        time.sleep(0.3)
+        ls = daq.lick_state(window_s=9)
+        assert ls["licks"] >= 2, f"no licks found on {daq.lick_chan}: {ls}"
+        assert any(r == "lick" for _t, r in daq.reward_log), f"no reward on lick: {daq.reward_log}"
+        gaps = np.diff([t for t, r in daq.reward_log if r == "lick"])
+        assert not len(gaps) or gaps.min() >= daq.lick_reward_gap_s - 0.01, gaps
+        lk = list(daq.licks)
+        assert all(b - a >= 0.059 for a, b in zip(lk, lk[1:])), "licks closer than the refractory time"
+        ctx.log(f"    licks: {ls['licks']} found, {sum(r == 'lick' for _t, r in daq.reward_log)} reward(s) on lick")
+    finally:
+        daq.stop()
     w = TreadmillWindow(backend=SimBackend(speed_cm_s=60.0), save_dir=str(ctx.tmp))
     w.show()
     assert w.start(), w.status.text()

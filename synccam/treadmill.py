@@ -45,6 +45,16 @@ QUAD_A, QUAD_B = "Dev1/port0/line0", "Dev1/port0/line1"   # encoder A/B, polled 
 LAP_LINE = "Dev1/port2/line0"
 QUAD_FORWARD = -1          # A/B order (in _QUAD_ORDER terms) that is forward on the LN treadmill
 REWARD_LINE = "Dev2/port0/line0"  # interface box: a high pulse runs the reward dispenser
+# Lick sensor: the spout reads on Dev2's ai0 (RSE); a lick is a jump of the voltage, as in the L&N
+# lab script (lnt_treadmill.py: |change| > 0.04 V between two reads)
+LICK_AI = "Dev2/ai0"
+LICK_THRESHOLD_V = 0.04
+LICK_REFRACTORY_S = 0.06          # one lick per 60 ms at most (mice lick at 6-10 Hz)
+LICK_LAG_S = 0.010                # the jump is measured over 10 ms
+# Readout BNCs of the interface box, driven from here so the Neuropixels can record them
+READOUT_LICK = "Dev2/port0/line7"       # "readout lick sensor": a 10 ms pulse at every lick
+READOUT_DISPENSER = "Dev2/port0/line6"  # "readout dispenser": high while the dispenser is open
+READOUT_PULSE_MS = 10
 REWARD_MS = 100.0
 BELT_CM = 100.0             # LN standard belt; measure yours
 AI_RATE = 2000.0            # Hz per channel; 8 channels -> 16 kS/s (USB-6001 max 20 kS/s aggregate)
@@ -439,6 +449,42 @@ class _Ring:
         return self.data[:, idx], self.total - n
 
 
+class LickDetector:
+    """Licks from the spout voltage: a jump of more than `threshold` volts within LICK_LAG_S (on a
+    2.5 ms running mean, against noise), at most one per LICK_REFRACTORY_S. Fed block by block;
+    returns the sample index (from the stream's start) of each lick."""
+
+    def __init__(self, rate: float, threshold: float = LICK_THRESHOLD_V):
+        self.rate = float(rate)
+        self.threshold = float(threshold)
+        self.lag = max(1, int(round(LICK_LAG_S * rate)))
+        self.smooth = max(1, int(round(0.0025 * rate)))
+        self.refractory = max(1, int(round(LICK_REFRACTORY_S * rate)))
+        self.tail = np.zeros(0, np.float64)       # last samples of the previous block
+        self.n_seen = 0                           # samples fed so far
+        self.last = -10 ** 12
+
+    def add(self, x: np.ndarray) -> List[int]:
+        x = np.asarray(x, np.float64)
+        keep = self.lag + self.smooth
+        buf = np.concatenate([self.tail, x])
+        start = self.n_seen - len(self.tail)      # stream index of buf[0]
+        self.n_seen += len(x)
+        self.tail = buf[-keep:]
+        if len(buf) < keep + 1:
+            return []
+        c = np.cumsum(np.concatenate([[0.0], buf]))
+        m = (c[self.smooth:] - c[:-self.smooth]) / self.smooth        # m[i] = mean of buf[i:i+smooth]
+        d = np.abs(m[self.lag:] - m[:-self.lag])                      # change over `lag`
+        idx = np.nonzero(d > self.threshold)[0] + self.lag + self.smooth - 1 + start
+        out = []
+        for i in idx:                             # (the tail overlap can repeat a lick: skipped)
+            if i - self.last >= self.refractory:
+                out.append(int(i))
+                self.last = int(i)
+        return out
+
+
 class DeviceStream:
     def __init__(self, info: DeviceInfo, inp, rate: float):
         self.info, self.inp, self.rate = info, inp, rate
@@ -575,6 +621,15 @@ class TreadmillDaq:
         self.rewards: List[float] = []              # times of rewards given from here
         self.reward_log: List[Tuple[float, str]] = []   # (time, "button" / "tape" / "missed tape")
         self.reward_at_lap = False                  # give a reward each time the tape passes
+        # licks (Dev2/ai0)
+        self.lick_chan = LICK_AI
+        self.lick_threshold = LICK_THRESHOLD_V
+        self.licks: deque = deque(maxlen=100000)    # computer-clock times of the licks
+        self._lick_det: Optional[LickDetector] = None
+        self.lick_readout = True                    # pulse "readout lick sensor" at every lick
+        self.reward_on_lick = False                 # a lick gives a reward ...
+        self.lick_reward_gap_s = 2.0                # ... at most this often
+        self._last_lick_reward = -1e9
         self.lap_reward_ms = float(REWARD_MS)
         self._lap_anchor: Optional[int] = None      # hardware count at the last tape (seen or expected)
         self._last_lap_reward = -1e9
@@ -638,13 +693,14 @@ class TreadmillDaq:
                 except DaqError as exc:
                     self.errors.append(str(exc))
             self.di_excluded[d.name] = set()
-            if self.reward_line in (d.do or []):
-                # never read the reward line as an input (a floating line could start the pump): drive it low
-                self.di_excluded[d.name].add(self.reward_line)
-                try:
-                    self.backend.write_do(self.reward_line, False)
-                except DaqError as exc:
-                    self.errors.append(str(exc))
+            for line in (self.reward_line, READOUT_LICK, READOUT_DISPENSER):
+                if line in (d.do or []):
+                    # outputs, never read as inputs (a floating reward line could start the pump): low
+                    self.di_excluded[d.name].add(line)
+                    try:
+                        self.backend.write_do(line, False)
+                    except DaqError as exc:
+                        self.errors.append(str(exc))
             self._open_di(d)
         if not self.streams and not self.counters and not self.di:
             raise DaqError("; ".join(self.errors) or "Nothing could be started.")
@@ -715,9 +771,49 @@ class TreadmillDaq:
                         s.ring.add(block.astype(np.float32))
                         if block.shape[1]:
                             s.clock.add(s.ring.total - 1, t)     # last sample read arrived by t
+                    if block.shape[1] and self.lick_chan in s.inp.channels:
+                        self._find_licks(s, block[s.inp.channels.index(self.lick_chan)], t)
                 except Exception as exc:                       # e.g. USB unplugged
                     s.error = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
             self._stop.wait(POLL_S)
+
+    def _find_licks(self, s: "DeviceStream", x: np.ndarray, t_last: float) -> None:
+        det = self._lick_det
+        if det is None or det.rate != s.rate:
+            det = self._lick_det = LickDetector(s.rate, self.lick_threshold)
+            det.n_seen = s.ring.total - len(x)
+        det.threshold = self.lick_threshold
+        for i in det.add(x):
+            t = t_last - (det.n_seen - 1 - i) / s.rate          # the block's last sample arrived by t_last
+            self.licks.append(t)
+            self._on_lick(t)
+
+    def _on_lick(self, t: float) -> None:
+        if self.lick_readout and self._has_do(READOUT_LICK):
+            self._pulse_quietly(READOUT_LICK, READOUT_PULSE_MS)
+        if self.reward_on_lick and t - self._last_lick_reward >= self.lick_reward_gap_s:
+            self._last_lick_reward = t
+            self.give_reward(self.lap_reward_ms, reason="lick")
+
+    def _has_do(self, line: Optional[str]) -> bool:
+        return bool(line) and any(line in (d.do or []) for d in self.devices)
+
+    def _pulse_quietly(self, line: str, ms: float) -> None:
+        """A readout pulse in a thread (an output line, never read): no event log, errors dropped."""
+        def go():
+            try:
+                self.backend.pulse_do(line, ms)
+            except Exception:
+                pass
+        threading.Thread(target=go, daemon=True).start()
+
+    def lick_state(self, window_s: float = 5.0) -> dict:
+        """Lick count, licks per second over the last window, seconds since the last lick."""
+        lk = _copy(self.licks)
+        now = time.perf_counter()
+        recent = [x for x in lk if x >= now - window_s]
+        return {"licks": len(lk), "rate_hz": len(recent) / window_s,
+                "since_last_s": (now - lk[-1]) if lk else None}
 
     def _enc_device(self) -> Optional[str]:
         return QUAD_A.split("/")[0] if QUAD_A.split("/")[0] in self.di else None
@@ -957,6 +1053,8 @@ class TreadmillDaq:
         self.rewards.append(t)
         self.reward_log.append((t, reason))
         self.pulse("do", self.reward_line, ms, done=done)
+        if self._has_do(READOUT_DISPENSER):                 # the "readout dispenser" BNC follows
+            self._pulse_quietly(READOUT_DISPENSER, ms)
 
     def _lap_reward(self, reason: str) -> None:
         """Reward at the tape (when switched on). At most one per second, so a tape that flickers
@@ -1053,6 +1151,9 @@ class TreadmillDaq:
             info["rewards"] = [{"time_s": round(t - t_start, 4), "reason": r} for t, r in self.reward_log
                                if t >= t_start]
             info["reward_at_tape"] = self.reward_at_lap
+            info["licks"] = {"channel": self.lick_chan, "threshold_v": self.lick_threshold,
+                             "reward_on_lick": self.reward_on_lick,
+                             "times_s": [round(x - t_start, 4) for x in _copy(self.licks) if x >= t_start]}
             info["direction"] = {"now": self.direction, "quad_forward_sign": self.quad_forward_sign,
                                  "clear_readings": self.quad_votes, "trusted_now": self._direction_trusted()}
             z.writestr("info.json", json.dumps(info, indent=2))

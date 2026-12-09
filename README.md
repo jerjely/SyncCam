@@ -225,20 +225,31 @@ with a calibration the `_mm` columns give millimetres.
 For the Luigs & Neumann treadmill, which has an **NI USB-6001** board in each of its two boxes. Needs the free
 **NI-DAQmx** driver (Windows).
 
-| Signal | Where (sensor box = Dev1) |
+| Signal | Where |
 |---|---|
-| Rotary encoder A/B | port0/line0,1 and port1/line0,1 (P1.1 = PFI1) |
-| Lap photo sensor (white tape on the belt) | port2/line0 (= PFI0), high on the tape |
-| Reward dispenser (interface box = Dev2) | port0/line0: a high pulse gives a reward (*Give reward*, duration in ms) |
+| Rotary encoder A/B | sensor box (Dev1): port0/line0,1 and port1/line0,1 (P1.1 = PFI1) |
+| Lap photo sensor (white tape on the belt) | Dev1 port2/line0 (= PFI0), high on the tape |
+| Reward dispenser | interface box (Dev2) port0/line0: a high pulse gives a reward |
+| Lick sensor (the spout) | Dev2 ai0 (RSE): a lick is a voltage jump of more than 0.04 V (adjustable) |
+| Readout BNC "lick sensor" | Dev2 port0/line7: a 10 ms pulse at every lick |
+| Readout BNC "dispenser" | Dev2 port0/line6: high while a reward is given |
+
+The lick input and the 0.04 V jump follow the L&N lab script used with this treadmill before (lnt_treadmill.py).
 
 - **Position, speed, laps:** the board's counter counts the encoder on PFI1 in hardware, so no pulse is missed
-  however fast the mouse runs. The direction comes from decoding encoder A/B on port0, and the lap sensor is polled.
-  Calibration is automatic: the counts between two tape marks are one belt length (set the belt length).
-  Forward is the direction of the first full lap (*Reverse direction* flips it).
-- All 8 analog inputs of every board are shown at 2 kHz per channel (±10 V), and every digital line as a lamp,
-  to find the lick sensor and the other signals.
-- *Pulse output* sets a digital line (or an analog output) high for a set time, to find the reward trigger.
-- *Save snapshot* writes the last 20 s of everything (CSV in a zip) to share. *Simulate* runs without hardware.
+  however fast the mouse runs; the encoder lines and the tape sensor are read in their own fast loop. Calibration is
+  automatic: the counts between two tape marks are one belt length (set the belt length), measured from the hardware
+  count and remembered for the next session; a missed tape mark is recognised. Backward movement is seen when the belt
+  moves slowly (the NI counter counts up only); *Reverse direction* flips forward.
+- **Rewards:** *Give reward* (duration in ms), **Reward at the tape** (every lap; a missed tape is filled in from the
+  counts) and **Reward on lick** (at most every 2 s). Every reward is logged with its cause.
+- **Licks:** counted and shown live (red at a lick), with the rate; with *Lick pulses on the readout BNC* the
+  "readout lick sensor" and "readout dispenser" BNCs carry the licks and the rewards, so the Neuropixels (or SyncCam's
+  Arduino TTL input) can record them.
+- The Record tab shows a compact treadmill panel (mouse on the belt, position, speed, licks, rewards, graphs);
+  the Treadmill tab has everything, including all 8 analog inputs of every board at 2 kHz per channel (±10 V),
+  every digital line as a lamp, *Pulse output*, and *Save snapshot* (the last 20 s of everything, CSV in a zip).
+  *Simulate* runs without hardware.
 
 Sample times are on the same computer clock as the video frames. Recording the treadmill into sessions comes
 next.

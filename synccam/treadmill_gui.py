@@ -378,16 +378,43 @@ class TreadmillWindow(QWidget):
                                        "a lap past the last tape.")
         self.lap_reward_chk.toggled.connect(self._lap_reward_changed)
         tg.addWidget(self.lap_reward_chk, 4, 3)
+        # licks: Dev2/ai0 jumps (as in the L&N lab script)
+        self.lick_label = QLabel("Licks: -")
+        self.lick_label.setTextFormat(Qt.TextFormat.RichText)
+        tg.addWidget(self.lick_label, 5, 0)
+        self.lick_thr = QDoubleSpinBox()
+        self.lick_thr.setRange(0.005, 5.0)
+        self.lick_thr.setDecimals(3)
+        self.lick_thr.setSingleStep(0.005)
+        self.lick_thr.setPrefix("lick jump > ")
+        self.lick_thr.setSuffix(" V")
+        self.lick_thr.setValue(0.04)
+        self.lick_thr.setToolTip("A lick is a jump of the spout voltage (Dev2/ai0) by more than this within 10 ms. "
+                                 "0.04 V is what the L&N lab script used. Raise it if licks are counted while "
+                                 "nobody touches the spout; lower it if touches are missed.")
+        self.lick_thr.valueChanged.connect(self._lick_settings_changed)
+        tg.addWidget(self.lick_thr, 5, 1)
+        self.lick_reward_chk = QCheckBox("Reward on lick")
+        self.lick_reward_chk.setToolTip("A lick gives a reward (for the time set), at most once every 2 s")
+        self.lick_reward_chk.toggled.connect(self._lick_settings_changed)
+        tg.addWidget(self.lick_reward_chk, 5, 2)
+        self.lick_readout_chk = QCheckBox("Lick pulses on the readout BNC")
+        self.lick_readout_chk.setChecked(True)
+        self.lick_readout_chk.setToolTip("A 10 ms pulse on \"readout lick sensor\" (Dev2 P0.7) at every lick, and the "
+                                         "\"readout dispenser\" BNC (P0.6) is high while a reward is given, so the "
+                                         "Neuropixels can record both")
+        self.lick_readout_chk.toggled.connect(self._lick_settings_changed)
+        tg.addWidget(self.lick_readout_chk, 5, 3)
         self.reward_ms.valueChanged.connect(self._lap_reward_changed)
         self.belt_view = BeltView()
-        tg.addWidget(self.belt_view, 5, 0, 1, 4)
+        tg.addWidget(self.belt_view, 6, 0, 1, 4)
         self.pos_trace = TraceView("Position", "#2f46d9", unit="cm", min_span=10, fmt="{:.1f}")
         self.speed_trace = TraceView("Speed", "#1f9d55", unit="cm/s", min_span=5, fmt="{:+.1f}")
         for tv in (self.pos_trace, self.speed_trace):
             tv.window = 10.0
             tv.setMinimumHeight(70)
-        tg.addWidget(self.pos_trace, 6, 0, 1, 2)
-        tg.addWidget(self.speed_trace, 6, 2, 1, 2)
+        tg.addWidget(self.pos_trace, 7, 0, 1, 2)
+        tg.addWidget(self.speed_trace, 7, 2, 1, 2)
         v.addWidget(tb)
         self.body = QWidget()
         self.body_l = QVBoxLayout(self.body)
@@ -490,6 +517,7 @@ class TreadmillWindow(QWidget):
             return False
         self.daq = daq
         self._lap_reward_changed()
+        self._lick_settings_changed()
         self._populate()
         names = ", ".join(f"{d.label}" for d in daq.devices)
         msg = f"Reading {names} at {daq.rate:.0f} Hz per channel ({daq.backend.name})."
@@ -574,9 +602,17 @@ class TreadmillWindow(QWidget):
                     "close NI MAX test panels, reset the device in NI MAX and press Stop/Start.</span>")
         return ""
 
+    def _lick_text(self) -> str:
+        ls = self.daq.lick_state()
+        fresh = ls["since_last_s"] is not None and ls["since_last_s"] < 0.15
+        col = "#d1342f" if fresh else "#1b2433"
+        return (f"<span style='color:{col}'><b>Licks</b> {ls['licks']}</span> &nbsp; "
+                f"{ls['rate_hz']:.1f}/s")
+
     def _refresh_treadmill(self) -> None:
         st = self.daq.treadmill_state()
         self.reward_label.setText(f"Rewards: {len(self.daq.rewards)}")
+        self.lick_label.setText(self._lick_text())
         note = self._lap_note()
         if st.get("calibration") == "measured" and st["counts_per_lap"] and not isinstance(self.daq.backend, SimBackend):
             if abs((self._saved_cpl() or 0) - st["counts_per_lap"]) > 0.5:
@@ -619,6 +655,12 @@ class TreadmillWindow(QWidget):
         if self.daq is not None:
             with self.daq.lock:
                 self.daq.tracker.belt_cm = float(v)
+
+    def _lick_settings_changed(self, *_a) -> None:
+        if self.daq is not None:
+            self.daq.lick_threshold = float(self.lick_thr.value())
+            self.daq.reward_on_lick = self.lick_reward_chk.isChecked()
+            self.daq.lick_readout = self.lick_readout_chk.isChecked()
 
     def _lap_reward_changed(self, *_a) -> None:
         if self.daq is not None:
@@ -695,7 +737,7 @@ class TreadmillPanel(QWidget):
         g.addWidget(self.start_btn, 0, 0, 1, 2)
         self.belt = BeltView()
         self.belt.MOUSE_SCALE = 1.15
-        self.belt.setMinimumHeight(80)
+        self.belt.setMinimumHeight(64)
         g.addWidget(self.belt, 1, 0, 1, 3)
         self.info = QLabel("Not running.")
         self.info.setTextFormat(Qt.TextFormat.RichText)
@@ -733,6 +775,14 @@ class TreadmillPanel(QWidget):
         g.addWidget(self.lap_chk, 3, 2)
         self.count = QLabel("Rewards: 0")
         g.addWidget(self.count, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.licks = QLabel("Licks: -")
+        self.licks.setTextFormat(Qt.TextFormat.RichText)
+        g.addWidget(self.licks, 4, 0)
+        self.lick_chk = QCheckBox("Reward on lick")
+        self.lick_chk.setToolTip(window.lick_reward_chk.toolTip())
+        g.addWidget(self.lick_chk, 4, 2)
+        self.lick_chk.toggled.connect(window.lick_reward_chk.setChecked)
+        window.lick_reward_chk.toggled.connect(self.lick_chk.setChecked)
         v.addWidget(box)
         # the two pages share one set of values
         self.ms.valueChanged.connect(window.reward_ms.setValue)
@@ -775,6 +825,7 @@ class TreadmillPanel(QWidget):
                 self.belt.reward_t = daq.rewards[-1]
             self._n_rewards = n
         self.count.setText(f"Rewards: {n}")
+        self.licks.setText(self.tw._lick_text())
         if st["cm_per_count"] is None:
             self.info.setText(f"Calibrating: run one lap past the tape (marks: {st['lap_marks']})")
         else:
