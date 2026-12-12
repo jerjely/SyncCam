@@ -931,15 +931,30 @@ def t_gui(ctx):
     app.processEvents()
 
 
+_FAKE_PKG = {                     # a small stand-in for the synccam package (the built app has no .py files)
+    "__init__.py": "from ._version import __version__\n",
+    "_version.py": '__version__ = "0.0.0-dev"\n',
+    "__main__.py": "print('synccam')\n",
+    "gui.py": "def run_gui():\n    return 0\n",
+    "firmware/readme.txt": "data file\n",
+}
+
+
+def _fake_package(folder: Path) -> Path:
+    """An installed-looking synccam package to update (the test never touches the real one)."""
+    for rel, text in _FAKE_PKG.items():
+        f = folder / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    return folder
+
+
 def _fake_source_zip(path: Path, version: str, broken: bool = False) -> None:
-    """A release source zip like GitHub's (SyncCam-<version>/synccam/...), made from the running package."""
+    """A release source zip like GitHub's (SyncCam-<version>/synccam/...)."""
     import zipfile
-    from . import updater
-    src = Path(updater.package_dir())
     with zipfile.ZipFile(path, "w") as z:
-        for f in src.rglob("*"):
-            if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
-                z.write(f, f"SyncCam-{version}/synccam/{f.relative_to(src).as_posix()}")
+        for rel, text in _FAKE_PKG.items():
+            z.writestr(f"SyncCam-{version}/synccam/{rel}", text)
         z.writestr(f"SyncCam-{version}/README.md", "readme")
         if broken:
             z.writestr(f"SyncCam-{version}/synccam/broken.py", "def oops(:\n")
@@ -995,8 +1010,7 @@ def t_updater(ctx):
         pass
     assert not (ctx.tmp / "short.bin").exists() and not (ctx.tmp / "short.bin.part").exists()
     # running from source: the package is replaced from the release zip, the old one kept
-    pkg = ctx.tmp / "install" / "synccam"
-    shutil.copytree(updater.package_dir(), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    pkg = _fake_package(ctx.tmp / "install" / "synccam")
     zp = ctx.tmp / "SyncCam-9.1.0-source.zip"
     _fake_source_zip(zp, "9.1.0")
     backup = updater.install_source(str(zp), "9.1.0", str(pkg))
@@ -1146,8 +1160,7 @@ def t_update_gui(ctx):
     m3.inform, m3.ask, m3.launch = m.inform, (lambda t, x: False), m.launch
     quits = []
     m3.quit = lambda: quits.append(1)
-    pkg = ctx.tmp / "src_install" / "synccam"
-    shutil.copytree(updater.package_dir(), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    pkg = _fake_package(ctx.tmp / "src_install" / "synccam")
     m3.pkg_dir = str(pkg)
 
     def zip_download(url, dest, progress, size, cancelled=None):
