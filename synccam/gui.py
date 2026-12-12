@@ -1127,7 +1127,11 @@ class MainWindow(QMainWindow):
         self.quick_status.setTextFormat(Qt.TextFormat.RichText)
         self.quick_status.setToolTip("Open the camera and connect the Arduino in the Settings tab")
         info.addWidget(self.quick_status)
+        from .update_gui import UpdateManager, make_version_label
+        self.version_btn = make_version_label()
+        info.addWidget(self.version_btn)
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+        self.updates = UpdateManager(self, self.settings, self.version_btn)
         self.probe_label = QLabel()
         self.probe_label.setStyleSheet("color: #4a5568;")
         self.probe_label.setToolTip("Probe plan saved into session.json (Probe tab)")
@@ -2217,6 +2221,9 @@ def run_gui() -> int:
     apply_style(app)
     win = MainWindow()
     win.show()
+    from . import updater
+    if not updater.check_disabled():
+        QTimer.singleShot(1500, lambda: win.updates.check())   # in the background, after the window is up
     rc = app.exec()
     try:
         win.settings.sync()      # the process may leave without interpreter teardown

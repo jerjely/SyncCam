@@ -52,6 +52,28 @@ The installers are not code-signed:
   The first time you open a camera, macOS asks for camera access. Click **Allow**. If you clicked
   **Don't Allow**, turn SyncCam on under **Privacy & Security → Camera**, then open the camera again.
 
+## Updating
+
+SyncCam checks for a newer release by itself: a few seconds after it starts, it asks GitHub in the background
+(it never slows the start; offline it says nothing). The version is shown next to the tabs, top right; when a newer
+one exists it turns orange (**v4.2.1 · ⬆ 4.3.0 available**) and a small window offers **Update now**, **Later** or
+**Skip this version** (a skipped version is not offered again at start-up; the label still shows it). Click the
+version label to check again at any time.
+
+**Update now** downloads the new version with a progress bar, then closes SyncCam the normal way (a recording in
+progress is stopped and saved first; if you say no, nothing is installed) and:
+
+- **Windows:** runs the new installer silently over the old one; SyncCam starts again by itself (about a minute).
+- **Mac:** opens the new .pkg in Installer: click Continue / Install (it may ask for your password), then open
+  SyncCam again.
+- **Running from the Python source:** downloads the source of the new release, puts its `synccam` folder in place
+  (the old one is kept as `synccam.previous`) and restarts SyncCam with the same arguments.
+
+Settings, recordings, the treadmill calibration and the probe atlas are kept: they live outside the program folder.
+If a download fails, SyncCam says so and offers the release page. Problems are written to `update.log` in the
+settings folder. To switch the check off (e.g. on a rig that must not change), set the environment variable
+`SYNCCAM_NO_UPDATE_CHECK=1`.
+
 ## Arduino
 
 The Arduino needs the SyncCam sketch (it replaces e.g. Firmata):

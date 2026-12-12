@@ -181,7 +181,7 @@ jobs:
           $setup = "installer_out\SyncCam-$($env:VERSION)-Windows-setup.exe"
           $dir = Join-Path $env:RUNNER_TEMP "SyncCam-installed"
           $p = Start-Process -FilePath $setup -Wait -PassThru `
-                 -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir")
+                 -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOSTART=1", "/DIR=$dir")
           if ($p.ExitCode -ne 0) { throw "Installer failed (exit code $($p.ExitCode))" }
           if (-not (Test-Path "$dir\SyncCam.exe")) { throw "SyncCam.exe was not installed" }
           $log = Join-Path $env:RUNNER_TEMP "selftest-installed.log"

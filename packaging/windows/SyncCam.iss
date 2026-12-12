@@ -29,6 +29,9 @@ LicenseFile=..\..\LICENSE
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; a running SyncCam is closed before its files are replaced (Update now / an installer run by hand)
+CloseApplications=yes
+RestartApplications=no
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=SyncCam
 VersionInfoDescription=SyncCam setup
@@ -44,4 +47,12 @@ Name: "{autoprograms}\SyncCam"; Filename: "{app}\SyncCam.exe"
 Name: "{autodesktop}\SyncCam"; Filename: "{app}\SyncCam.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\SyncCam.exe"; Description: "Start SyncCam"; Flags: nowait postinstall skipifsilent
+; no skipifsilent: after a silent update (Update now in the app) SyncCam starts again by itself
+Filename: "{app}\SyncCam.exe"; Description: "Start SyncCam"; Flags: nowait postinstall; Check: ShouldStart
+
+[Code]
+// /NOSTART=1 on the command line: do not start SyncCam after installing (the CI test install)
+function ShouldStart: Boolean;
+begin
+  Result := ExpandConstant('{param:NOSTART|0}') <> '1';
+end;

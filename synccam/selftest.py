@@ -931,6 +931,239 @@ def t_gui(ctx):
     app.processEvents()
 
 
+def _fake_source_zip(path: Path, version: str, broken: bool = False) -> None:
+    """A release source zip like GitHub's (SyncCam-<version>/synccam/...), made from the running package."""
+    import zipfile
+    from . import updater
+    src = Path(updater.package_dir())
+    with zipfile.ZipFile(path, "w") as z:
+        for f in src.rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
+                z.write(f, f"SyncCam-{version}/synccam/{f.relative_to(src).as_posix()}")
+        z.writestr(f"SyncCam-{version}/README.md", "readme")
+        if broken:
+            z.writestr(f"SyncCam-{version}/synccam/broken.py", "def oops(:\n")
+
+
+def t_updater(ctx):
+    """Update check without the network: versions, release JSON, asset per computer, download, source swap."""
+    import json
+    import shutil
+    import sys as _sys
+    from . import updater
+    vt, newer = updater.version_tuple, updater.is_newer
+    assert vt("v2.10.0") == (2, 10, 0) and newer("2.10.0", "2.9.0") and not newer("2.9.0", "2.10.0")
+    assert newer("4.2.1", "0.0.0-dev") and not newer("4.2.1", "4.2.1") and newer("5", "4.9.9")
+    assert updater.check_disabled(["synccam", "--selftest"])
+    assets = [{"name": n, "browser_download_url": f"https://example.invalid/{n}", "size": 10}
+              for n in ("SyncCam-9.1.0-Windows-setup.exe", "SyncCam-9.1.0-macOS-AppleSilicon.pkg",
+                        "SyncCam-9.1.0-macOS-Intel.pkg", "SyncCam_Arduino.ino")]
+    rel = {"tag_name": "v9.1.0", "html_url": "https://github.com/jerjely/SyncCam/releases/tag/v9.1.0",
+           "body": "notes", "draft": False, "prerelease": False, "assets": assets}
+    r = updater.parse_release(rel)
+    assert r["version"] == "9.1.0" and len(r["assets"]) == 4, r
+    assert updater.parse_release(dict(rel, draft=True)) is None
+    assert updater.parse_release(dict(rel, prerelease=True)) is None
+    jf = ctx.tmp / "release.json"
+    jf.write_text(json.dumps(rel), encoding="utf-8")
+    assert updater.latest_release(url=jf.as_uri())["version"] == "9.1.0"
+    assert updater.latest_release(url=(ctx.tmp / "missing.json").as_uri()) is None     # errors: silent
+    pick = updater.pick_asset
+    a = r["assets"]
+    assert pick(a, True, "win32", "AMD64")["name"].endswith("Windows-setup.exe")
+    assert pick(a, True, "darwin", "arm64")["name"].endswith("AppleSilicon.pkg")
+    assert pick(a, True, "darwin", "x86_64")["name"].endswith("Intel.pkg")
+    assert pick(a, True, "linux", "x86_64") is None and pick(a, False, "win32", "AMD64") is None
+    assert updater.update_kind(None, frozen=False) == "source"
+    assert updater.update_kind(None, frozen=True) == "page" and updater.update_kind(a[0], frozen=True) == "installer"
+    assert updater.installer_command("C:/x/setup.exe", "win32")[1:] == ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                                                                      "/CLOSEAPPLICATIONS"]
+    assert updater.installer_command("/tmp/x.pkg", "darwin") == ["open", "/tmp/x.pkg"]
+    assert updater.restart_command(["synccam", "--x"]) == [_sys.executable, "-m", "synccam", "--x"]
+    # download: progress, .part first, size checked
+    blob = ctx.tmp / "blob.bin"
+    blob.write_bytes(bytes(range(256)) * 4096)                                # 1 MB
+    seen = []
+    out = updater.download_file(blob.as_uri(), str(ctx.tmp / "got.bin"), lambda d, t: seen.append((d, t)),
+                                expected_size=blob.stat().st_size)
+    assert Path(out).read_bytes() == blob.read_bytes() and seen[-1][0] == blob.stat().st_size, seen[-3:]
+    assert not (ctx.tmp / "got.bin.part").exists()
+    try:
+        updater.download_file(blob.as_uri(), str(ctx.tmp / "short.bin"), expected_size=123)
+        raise AssertionError("a wrong size was accepted")
+    except IOError:
+        pass
+    assert not (ctx.tmp / "short.bin").exists() and not (ctx.tmp / "short.bin.part").exists()
+    # running from source: the package is replaced from the release zip, the old one kept
+    pkg = ctx.tmp / "install" / "synccam"
+    shutil.copytree(updater.package_dir(), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    zp = ctx.tmp / "SyncCam-9.1.0-source.zip"
+    _fake_source_zip(zp, "9.1.0")
+    backup = updater.install_source(str(zp), "9.1.0", str(pkg))
+    assert '"9.1.0"' in (pkg / "_version.py").read_text() and Path(backup).is_dir()
+    assert (pkg / "gui.py").exists() and (Path(backup) / "gui.py").exists()
+    bad = ctx.tmp / "bad.zip"
+    _fake_source_zip(bad, "9.2.0", broken=True)
+    try:
+        updater.install_source(str(bad), "9.2.0", str(pkg))
+        raise AssertionError("a source with a syntax error was installed")
+    except SyntaxError:
+        pass
+    assert '"9.1.0"' in (pkg / "_version.py").read_text(), "a failed update changed the installed source"
+    ctx.log("    versions, release JSON, assets (Windows / Mac arm64 / Mac Intel / Linux / source), "
+            "download and source replace OK")
+
+
+def t_update_gui(ctx):
+    """The update dialog, Skip, the progress window and the hand-over (installer and source), all mocked."""
+    import shutil
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from . import updater
+    from .gui import MainWindow
+    from .update_gui import SKIP_KEY
+
+    app = QApplication.instance() or QApplication(["synccam-selftest"])
+    settings = QSettings(str(ctx.tmp / "update.ini"), QSettings.Format.IniFormat)
+    win = MainWindow(settings)
+    win.show()
+    m = win.updates
+    calls = {"launch": [], "quit": 0, "inform": [], "open": []}
+    m.inform = lambda title, text: calls["inform"].append(text)
+    m.ask = lambda title, text: False
+    m.open_url = lambda url: calls["open"].append(url)
+    m.launch = lambda cmd: calls["launch"].append(cmd)
+    m.quit = lambda: calls.__setitem__("quit", calls["quit"] + 1)
+    win._save_settings = lambda: None
+    assets = [{"name": "SyncCam-99.0.0-Windows-setup.exe", "url": "https://example.invalid/w.exe", "size": 3000000},
+              {"name": "SyncCam-99.0.0-macOS-AppleSilicon.pkg", "url": "https://example.invalid/a.pkg", "size": 3000000},
+              {"name": "SyncCam-99.0.0-macOS-Intel.pkg", "url": "https://example.invalid/i.pkg", "size": 3000000}]
+    release = {"version": "99.0.0", "page": "https://example.invalid/release", "notes": "", "assets": assets}
+    m.fetch = lambda: release
+    m.frozen = lambda: False
+    # 1. start-up check: label + dialog with three buttons; Skip remembers the version
+    m.check()
+    _pump(app, lambda: m.dialog is not None and m.dialog.isVisible(), 5, "the update dialog")
+    assert "99.0.0 available" in win.version_btn.text(), win.version_btn.text()
+    d = m.dialog
+    assert [d.update_btn.text(), d.later_btn.text(), d.skip_btn.text()] == ["Update now", "Later", "Skip this version"]
+    d.skip_btn.click()
+    app.processEvents()
+    assert settings.value(SKIP_KEY) == "99.0.0"
+    m.dialog = None
+    m.check()                                    # at start-up a skipped version shows no dialog ...
+    _pump(app, lambda: "99.0.0" in win.version_btn.text() and "checking" not in win.version_btn.text(), 5, "label")
+    t_end = time.time() + 0.5
+    while time.time() < t_end:
+        app.processEvents()
+        time.sleep(0.01)
+    assert m.dialog is None, "a skipped version showed the dialog again"
+    m.check(manual=True)                         # ... but clicking the label shows it
+    _pump(app, lambda: m.dialog is not None and m.dialog.isVisible(), 5, "the dialog after a click")
+    m.dialog.later_btn.click()
+    # nothing new / offline, clicked
+    m.fetch = lambda: dict(release, version=updater.__version__)
+    m.check(manual=True)
+    _pump(app, lambda: any("latest version" in x for x in calls["inform"]), 5, "'the latest version'")
+    m.fetch = lambda: None
+    m.check(manual=True)
+    _pump(app, lambda: any("Could not reach GitHub" in x for x in calls["inform"]), 5, "'could not reach GitHub'")
+
+    # 2. Update now, built app (Windows installer): progress bar, close, installer started, quit
+    m.fetch = lambda: release
+
+    def fake_download(url, dest, progress, size, cancelled=None):
+        for k in range(1, 4):
+            progress(k * 1000000, 3000000)
+            time.sleep(0.15)
+        Path(dest).write_bytes(b"x" * 3000000)
+        return dest
+    m.download = fake_download
+    asset = updater.pick_asset(assets, True, "win32", "AMD64")
+    seen = []
+    m.start_update(release, asset, "installer")
+    _pump(app, lambda: m.progress is not None and m.progress.bar.value() > 0, 5, "the progress bar")
+    _pump(app, lambda: (seen.append(m.progress.label.text()) if m.progress else 0) or m.progress is None, 10,
+          "the download to finish")
+    assert any("MB of 3 MB" in x for x in seen), seen[-3:]
+    assert calls["launch"] and calls["launch"][-1][0].endswith("SyncCam-99.0.0-Windows-setup.exe"), calls["launch"]
+    assert calls["launch"][-1][1:] == ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"], \
+        calls["launch"][-1]
+    assert calls["quit"] == 1 and not win.isVisible()
+
+    # 2b. the person cancels the close (e.g. "stop the recording?" - No): nothing is installed
+    win4 = MainWindow(settings)
+    win4.show()
+    win4.closeEvent = lambda ev: ev.ignore()
+    m4 = win4.updates
+    m4.inform, m4.ask, m4.download = m.inform, (lambda t, x: False), fake_download
+    launched4 = []
+    m4.launch = lambda cmd: launched4.append(cmd)
+    m4.quit = lambda: launched4.append("quit")
+    m4.start_update(release, asset, "installer")
+    _pump(app, lambda: m4.progress is None and m4._pending is not None and m4.progress is None
+          and any("closes now" in x for x in calls["inform"][-1:]), 10, "the cancelled-close case")
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.01)
+    assert not launched4 and win4.isVisible(), launched4
+    win4.closeEvent = lambda ev: ev.accept()
+    win4.close()
+    # 2c. Mac: the .pkg for this processor is opened with "open"
+    win5 = MainWindow(settings)
+    win5.show()
+    win5._save_settings = lambda: None
+    m5 = win5.updates
+    m5.inform, m5.ask, m5.download = m.inform, (lambda t, x: False), fake_download
+    launched5 = []
+    m5.launch = lambda cmd: launched5.append(cmd)
+    m5.quit = lambda: None
+    m5.start_update(release, updater.pick_asset(assets, True, "darwin", "arm64"), "installer")
+    _pump(app, lambda: bool(launched5), 10, "the Mac installer hand-over")
+    assert launched5[0][0] == "open" and launched5[0][1].endswith("macOS-AppleSilicon.pkg"), launched5
+
+    # 3. a failed download: said, page offered, nothing launched
+    win2 = MainWindow(settings)
+    m2 = win2.updates
+    m2.inform, m2.launch = m.inform, m.launch
+    asked = []
+    m2.ask = lambda title, text: asked.append(text) or True
+    m2.open_url = lambda url: calls["open"].append(url)
+
+    def broken(url, dest, progress, size, cancelled=None):
+        raise IOError("connection reset")
+    m2.download = broken
+    n_launch = len(calls["launch"])
+    m2.start_update(release, asset, "installer")
+    _pump(app, lambda: bool(asked), 5, "the failure message")
+    assert "connection reset" in asked[0] and calls["open"][-1] == release["page"] and len(calls["launch"]) == n_launch
+
+    # 4. Update now from the Python source: the package is replaced, then SyncCam restarts itself
+    win3 = MainWindow(settings)
+    win3.show()
+    win3._save_settings = lambda: None
+    m3 = win3.updates
+    m3.inform, m3.ask, m3.launch = m.inform, (lambda t, x: False), m.launch
+    quits = []
+    m3.quit = lambda: quits.append(1)
+    pkg = ctx.tmp / "src_install" / "synccam"
+    shutil.copytree(updater.package_dir(), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    m3.pkg_dir = str(pkg)
+
+    def zip_download(url, dest, progress, size, cancelled=None):
+        assert url.endswith("/archive/refs/tags/v99.0.0.zip"), url
+        progress(1, 0)
+        _fake_source_zip(Path(dest), "99.0.0")
+        return dest
+    m3.download = zip_download
+    m3.start_update(release, None, "source")
+    _pump(app, lambda: bool(quits), 10, "the source update to finish")
+    assert '"99.0.0"' in (pkg / "_version.py").read_text() and (pkg.parent / "synccam.previous").is_dir()
+    assert calls["launch"][-1][1:3] == ["-m", "synccam"], calls["launch"][-1]
+    win2.close()
+    ctx.log("    dialog, Skip, 'latest' / 'offline' messages, progress bar, installer hand-over, failure path "
+            "and source replace + restart OK")
+
 TESTS = [
     ("version", t_version),
     ("imports", t_imports),
@@ -946,7 +1179,9 @@ TESTS = [
     ("recording to disk", t_recording),
     ("probe planner", t_probe),
     ("treadmill (NI, simulated)", t_treadmill),
+    ("update check", t_updater),
     ("GUI end to end", t_gui),
+    ("update dialog and install (mocked)", t_update_gui),
 ]
 
 
